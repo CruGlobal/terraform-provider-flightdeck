@@ -13,7 +13,7 @@ project-management application (workspaces, projects, work items) with
 built-in error tracking and incident management; this provider covers
 the settings that
 define how an application's project is set up — the project itself, its
-workflow states and labels, who has access, error-ingestion tokens,
+workflow states, labels and board columns, who has access, error-ingestion tokens,
 error and incident alert rules, the Events API routing keys external
 monitors use to open incidents, where incidents page, and outbound
 webhooks — can live in Terraform next to the rest of that application's
@@ -32,6 +32,7 @@ project, not to infrastructure code.
 | --- | --- |
 | `flightdeck_project` | A project: name, identifier, description, emoji, archived flag, lead, visibility, feature toggles, self-healing configuration, auto-promote settings, Slack channel configuration, agent work settings, and whether Terraform manages it (`terraform_managed`, which makes the name, identifier, description, emoji, lead, visibility, deployed app, feature toggles, Slack channel, agent work and auto-promote settings read only in Flightdeck's app and turns off archive and restore there; self-healing stays editable); reports the (read-only) GitHub repository link. |
 | `flightdeck_state` | A workflow state within a project (name, group, color, default, position). |
+| `flightdeck_project_board_columns` | A project's board columns: which states share a column, and the column names. One per project; states it leaves out keep a column of their own. |
 | `flightdeck_label` | A label within a project. |
 | `flightdeck_project_member` | A user's membership of a project (by membership id) and their role. |
 | `flightdeck_ingestion_token` | An error-ingestion token for a project (the secret is returned once, on create). |
@@ -44,6 +45,7 @@ project, not to infrastructure code.
 | `flightdeck_teamspace` | A teamspace: a team in the workspace (name, description, lead). Names are not unique. |
 | `flightdeck_teamspace_member` | A workspace member's place on a teamspace. |
 | `flightdeck_teamspace_project` | A teamspace's ownership of a project. A project can belong to several teams. |
+| `flightdeck_teamspace_board_columns` | A teamspace's board columns, by status name across the team's projects. One per teamspace; statuses it leaves out keep a column of their own. Needs the team's lead or a workspace owner or admin. |
 | `flightdeck_service_account` | A service account: a login for an application, not a person. Its `id` is the user id `flightdeck_project_member` takes. Needs a workspace owner or admin token. |
 | `flightdeck_service_account_api_token` | A service account's REST API token (the secret is returned once, on create). Needs a workspace owner or admin token. |
 
@@ -137,13 +139,25 @@ Full reference docs (generated from the provider schema) live in
   re-run `terraform plan` to pick up the change. A service account has
   no `lock_version`, so renaming one carries no precondition: the last
   write wins.
+- Board columns have no `lock_version` either. A change to a project's or
+  teamspace's columns sends back `base_columns`, the digest of the stored
+  list Terraform last read, and Flightdeck answers 409 if someone saved
+  the columns since. The provider reports it and nothing is written over.
+  A change that leaves the board as it is always goes through. Destroy
+  puts the board back to one column per status and sends no digest; it
+  can still be refused if someone saves the columns at that moment, and
+  then nothing is reset.
 - Rate limiting (HTTP 429) is handled with client-side backoff that
   honours `Retry-After`.
 - Each attempt at a request has 60 seconds to be answered. One that times
   out, or whose connection drops, before its answer arrives is sent again
   with backoff when that is safe: a read, a delete, a create carrying its
   `Idempotency-Key`, a teamspace member or project link (Flightdeck answers
-  a repeat with the existing link), or an update carrying `If-Match`. Any
+  a repeat with the existing link), a change of board columns (a repeat
+  of one that took effect changes nothing, though a repeat that overlaps
+  the first attempt can be refused as stale, and the error then says
+  Flightdeck may already have the change), or an update carrying
+  `If-Match`. Any
   other write is not resent, because the first attempt may have taken
   effect.
 - Deletes carry `If-Match` too. A delete is not an overwrite, so a stale
@@ -267,8 +281,9 @@ id; a teamspace's members and projects by `<teamspace_id>/<user_id>` and
 `<service_account_id>/<token_id>`; project members,
 ingestion tokens, error alert rules, incident alert rules and routing
 keys by `<project_id>/<id>` (members also by
-`<project_id>/user:<user_id>`); the PagerDuty link by the project id
-alone, since there is one per project:
+`<project_id>/user:<user_id>`); the PagerDuty link and a project's board
+columns by the project id alone, since there is one per project; and a
+teamspace's board columns by the teamspace id:
 
 ```sh
 terraform import flightdeck_project.app 42
@@ -278,8 +293,10 @@ terraform import flightdeck_project_member.deploy_bot 42/user:7
 terraform import flightdeck_error_alert_rule.new_errors 42/12
 terraform import flightdeck_incident_alert_rule.opened 42/13
 terraform import flightdeck_pagerduty_integration.app 42
+terraform import flightdeck_project_board_columns.app 42
 terraform import flightdeck_teamspace.platform 12
 terraform import flightdeck_teamspace_project.app 12/42
+terraform import flightdeck_teamspace_board_columns.platform 12
 terraform import flightdeck_service_account.deploy 980190966
 terraform import flightdeck_service_account_api_token.deploy 980190966/2129
 ```

@@ -40,6 +40,11 @@ type serviceUser struct {
 	// is in. While it is above zero, the name is shared and can't be changed
 	// here.
 	OtherWorkspaces int
+	// CallerAdminsNoneOfThem says the token's user is an owner or admin of
+	// none of those other workspaces. Flightdeck then won't add the account
+	// to this workspace. The zero value is the opposite, so an account in
+	// another workspace can be added unless a test says otherwise.
+	CallerAdminsNoneOfThem bool
 }
 
 // ServiceAccountAPIToken is the fake's stored service-account token;
@@ -72,6 +77,31 @@ const (
 // serviceEmailFormat is the model's own rule: one @, and no space or @ on
 // either side of it. Ruby's \s is ASCII white space.
 var serviceEmailFormat = regexp.MustCompile(`^[^@ \t\r\n\f\v]+@[^@ \t\r\n\f\v]+$`)
+
+// serviceEmailDomainWords are the words a NEW service account's domain must
+// contain one of, and serviceEmailDomainMessage is how the API says so,
+// after "email_address ". Flightdeck asks this only when no user has the
+// address yet: an existing service account keeps its address, whatever its
+// domain, and can still be added.
+var serviceEmailDomainWords = []string{"machineuser", "test"}
+
+const serviceEmailDomainMessage = `must have "machineuser" or "test" in the domain after the @, ` +
+	`for example claude@machineusers.example.com`
+
+// serviceEmailDomainAllowed is the API's check: a plain "contains" on the
+// lower-cased part after the first @.
+func serviceEmailDomainAllowed(email string) bool {
+	domain := strings.ToLower(email)
+	if at := strings.Index(domain, "@"); at >= 0 {
+		domain = domain[at+1:]
+	}
+	for _, word := range serviceEmailDomainWords {
+		if strings.Contains(domain, word) {
+			return true
+		}
+	}
+	return false
+}
 
 var serviceAccountReadOnly = map[string]string{
 	"id":        "the server assigns it on create, and on update it is the :id in the path",
@@ -121,7 +151,8 @@ func (s *Server) serviceAccounts() *serviceAccountStore {
 // is not in this workspace, and returns its id. With inAnotherWorkspace it is
 // in some other workspace, so its name is shared and a create here keeps it;
 // without, it is in none (it was removed from every workspace it was in),
-// and a create here gives it the name asked for.
+// and a create here gives it the name asked for. Its address may have any
+// domain: only a new account's must have "machineuser" or "test" in it.
 func (s *Server) AddServiceAccountElsewhere(name, email string, inAnotherWorkspace bool) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -148,6 +179,18 @@ func (s *Server) JoinServiceAccountToAnotherWorkspace(id int64) {
 	defer s.mu.Unlock()
 	if u := s.serviceUserLocked(id); u != nil {
 		u.OtherWorkspaces++
+	}
+}
+
+// SetCallerAdminWhereServiceAccountIs says whether the token's user is an
+// owner or admin of one of the other workspaces service account id is in.
+// It is unless a test says otherwise. While it isn't, Flightdeck refuses to
+// add the account to this workspace.
+func (s *Server) SetCallerAdminWhereServiceAccountIs(id int64, admin bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if u := s.serviceUserLocked(id); u != nil {
+		u.CallerAdminsNoneOfThem = !admin
 	}
 }
 
@@ -461,9 +504,11 @@ func (s *Server) showServiceAccount(w http.ResponseWriter, r *http.Request) {
 
 // createServiceAccount makes a service account here, or adds one Flightdeck
 // already has: one still in another workspace keeps its (shared) name, and
-// one in no workspace takes the name asked for. The create is fingerprinted
-// with a blank name left out, so the same key with another address is
-// refused.
+// one in no workspace takes the name asked for. A new account's address
+// needs "machineuser" or "test" in its domain, and one still in another
+// workspace is added only when the token's user is an owner or admin of a
+// workspace it is in. The create is fingerprinted with a blank name left
+// out, so the same key with another address is refused.
 func (s *Server) createServiceAccount(w http.ResponseWriter, r *http.Request) {
 	if !s.adminOnly(w) {
 		return
@@ -493,14 +538,14 @@ func (s *Server) createServiceAccount(w http.ResponseWriter, r *http.Request) {
 			}
 			if kindOf(m) != KindService {
 				return http.StatusUnprocessableEntity, errorBody(
-					fmt.Sprintf("email_address %s belongs to a person, not a service account", email), "invalid_attribute")
+					fmt.Sprintf("email_address %s belongs to a person, not a service account", truncate100(email)), "invalid_attribute")
 			}
 			return http.StatusUnprocessableEntity, errorBody(
-				fmt.Sprintf("email_address %s is already a service account in this workspace", email), "validation_failed")
+				fmt.Sprintf("email_address %s is already a service account in this workspace", truncate100(email)), "validation_failed")
 		}
 		if st.people[email] {
 			return http.StatusUnprocessableEntity, errorBody(
-				fmt.Sprintf("email_address %s belongs to a person, not a service account", email), "invalid_attribute")
+				fmt.Sprintf("email_address %s belongs to a person, not a service account", truncate100(email)), "invalid_attribute")
 		}
 		var user *serviceUser
 		for _, u := range st.users {
@@ -509,8 +554,21 @@ func (s *Server) createServiceAccount(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 		}
+		// A service account in another workspace is added here only by an
+		// owner or admin of a workspace it is already in. The refusal doesn't
+		// say which workspace that is, or that there is one.
+		if user != nil && user.OtherWorkspaces > 0 && user.CallerAdminsNoneOfThem {
+			return http.StatusUnprocessableEntity, errorBody(
+				fmt.Sprintf("email_address %s can't be added to this workspace", truncate100(email)), "invalid_attribute")
+		}
 		switch {
 		case user == nil:
+			// Only a NEW account's address must have one of the words in its
+			// domain.
+			if !serviceEmailDomainAllowed(email) {
+				return http.StatusUnprocessableEntity, errorBody(
+					"email_address "+serviceEmailDomainMessage+", got "+truncate100(email), "invalid_attribute")
+			}
 			if name == "" {
 				name = email[:strings.Index(email, "@")]
 			}

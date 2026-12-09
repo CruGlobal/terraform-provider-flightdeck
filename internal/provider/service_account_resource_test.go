@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/CruGlobal/terraform-provider-flightdeck/internal/client"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/hashicorp/terraform-plugin-testing/helper/acctest"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
@@ -660,6 +662,148 @@ func TestServiceAccount_needsAWorkspaceAdmin(t *testing.T) {
 			},
 		},
 	})
+}
+
+// A new service account's address must have "machineuser" or "test" in its
+// domain. The plan can't know whether an address is new, so it passes, and
+// the apply fails on email_address with Flightdeck's words, creating
+// nothing. An address with "test" in its domain works.
+func TestServiceAccount_newAddressNeedsMachineuserOrTestInItsDomain(t *testing.T) {
+	env := newTestEnv(t, "service_account")
+	suffix := strings.ToLower(acctest.RandString(10))
+	bad := "app-" + suffix + "@bots.example.com"
+	good := "app-" + suffix + "@test.example.com"
+	recorded := runTestRecordingApplyDiagnostics(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				Config: serviceAccountConfig(env, fmt.Sprintf(`  email_address = %q`, bad)),
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(serviceAccountRes, plancheck.ResourceActionCreate)},
+				},
+				ExpectError: regexMust(`(?s)A\s+new\s+service\s+account\s+needs\s+"machineuser"\s+or\s+"test"\s+in\s+its\s+address.*` +
+					`No\s+account\s+in\s+Flightdeck\s+has\s+the\s+address\s+` + regexp.QuoteMeta(bad) + `.*Nothing\s+was\s+created.*` +
+					`The\s+API\s+said:\s+email_address\s+must\s+have\s+"machineuser"\s+or\s+"test"\s+in\s+the\s+domain`),
+			},
+			{
+				PreConfig: func() {
+					if env.live() {
+						return
+					}
+					var statuses []int
+					for _, r := range env.fake.RequestsMatching(http.MethodPost, "/api/v1/service-accounts") {
+						statuses = append(statuses, r.Status)
+					}
+					if len(statuses) != 1 || statuses[0] != http.StatusUnprocessableEntity {
+						t.Fatalf("create statuses = %v, want one 422 from Flightdeck", statuses)
+					}
+				},
+				Config: serviceAccountConfig(env, fmt.Sprintf(`  email_address = %q`, good)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttrSet(serviceAccountRes, "id"),
+					resource.TestCheckResourceAttr(serviceAccountRes, "email_address", good),
+				),
+			},
+		},
+	})
+	errs := recorded.bySeverity(tfprotov6.DiagnosticSeverityError)
+	at := tftypes.NewAttributePath().WithAttributeName("email_address")
+	if len(errs) != 1 || errs[0].Attribute == nil || !errs[0].Attribute.Equal(at) {
+		t.Errorf("want one apply error, on email_address; got:\n%s", describeWithPaths(errs))
+	}
+}
+
+// Only a new account's address needs "machineuser" or "test" in its domain.
+// A service account Flightdeck already has keeps its address, whatever its
+// domain, and can still be added here, from another workspace or from none.
+// So nothing may refuse such an address at plan time.
+func TestServiceAccount_existingAccountWithAnOlderAddressCanStillBeAdded(t *testing.T) {
+	env := newTestEnv(t, "service_account")
+	env.requireFake(t)
+	suffix := strings.ToLower(acctest.RandString(10))
+	sharedEmail := "shared-" + suffix + "@bots.example.com"
+	orphanEmail := "orphan-" + suffix + "@bots.example.com"
+	shared := env.fake.AddServiceAccountElsewhere("Shared Bot", sharedEmail, true)
+	orphan := env.fake.AddServiceAccountElsewhere("Old Name", orphanEmail, false)
+	config := env.providerConfig() + fmt.Sprintf(`
+resource "flightdeck_service_account" "shared" {
+  email_address = %q
+}
+
+resource "flightdeck_service_account" "orphan" {
+  email_address = %q
+  name          = "Orphan Bot"
+}
+`, sharedEmail, orphanEmail)
+	runTest(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				Config: config,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr("flightdeck_service_account.shared", "id", fmt.Sprint(shared)),
+					resource.TestCheckResourceAttr("flightdeck_service_account.shared", "name", "Shared Bot"),
+					resource.TestCheckResourceAttr("flightdeck_service_account.orphan", "id", fmt.Sprint(orphan)),
+					resource.TestCheckResourceAttr("flightdeck_service_account.orphan", "name", "Orphan Bot"),
+				),
+			},
+			{
+				Config: config,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				},
+			},
+		},
+	})
+}
+
+// A service account that is in another workspace is added here only when
+// the token's user is an owner or admin of a workspace it is in. Otherwise
+// the create fails on email_address, saying why and what to do, and nothing
+// else is sent: no rename, no removal. Once the token's user is an admin
+// there, the same address adds it.
+func TestServiceAccount_addingAnAccountFromAnotherWorkspaceNeedsAnAdminThere(t *testing.T) {
+	env := newTestEnv(t, "service_account")
+	env.requireFake(t)
+	email := randBotEmail("theirs")
+	shared := env.fake.AddServiceAccountElsewhere("Their Bot", email, true)
+	env.fake.SetCallerAdminWhereServiceAccountIs(shared, false)
+	id := fmt.Sprint(shared)
+	recorded := runTestRecordingApplyDiagnostics(t, resource.TestCase{
+		Steps: []resource.TestStep{
+			{
+				Config: serviceAccountConfig(env, fmt.Sprintf(`
+  email_address = %q
+  name          = "Mine"`, email)),
+				ExpectError: regexMust(`(?s)This\s+service\s+account\s+can't\s+be\s+added\s+to\s+this\s+workspace.*` +
+					regexp.QuoteMeta(email) + `\s+belongs\s+to\s+a\s+service\s+account.*` +
+					`only\s+when\s+the\s+token's\s+user\s+is\s+an\s+owner\s+or\s+admin\s+of\s+a\s+workspace\s+the\s+account\s+is\s+in.*` +
+					`Nothing\s+was\s+changed.*an\s+address\s+no\s+other\s+workspace\s+uses.*` +
+					`The\s+API\s+said:\s+email_address\s+` + regexp.QuoteMeta(email) + `\s+can't\s+be\s+added\s+to\s+this\s+workspace`),
+			},
+			{
+				PreConfig: func() {
+					if _, ok := env.fake.ServiceAccountInWorkspace(shared); ok {
+						t.Fatalf("service account %d was added to the workspace", shared)
+					}
+					for _, method := range []string{http.MethodPatch, http.MethodDelete} {
+						if n := len(env.fake.RequestsMatching(method, "/api/v1/service-accounts/"+id)); n != 0 {
+							t.Fatalf("%s requests = %d, want none after a refused create", method, n)
+						}
+					}
+					env.fake.SetCallerAdminWhereServiceAccountIs(shared, true)
+				},
+				Config: serviceAccountConfig(env, fmt.Sprintf(`  email_address = %q`, email)),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(serviceAccountRes, "id", id),
+					resource.TestCheckResourceAttr(serviceAccountRes, "name", "Their Bot"),
+				),
+			},
+		},
+	})
+	errs := recorded.bySeverity(tfprotov6.DiagnosticSeverityError)
+	at := tftypes.NewAttributePath().WithAttributeName("email_address")
+	if len(errs) != 1 || errs[0].Attribute == nil || !errs[0].Attribute.Equal(at) {
+		t.Errorf("want one apply error, on email_address; got:\n%s", describeWithPaths(errs))
+	}
 }
 
 // The documented setup: a service account, a project it may work in, and a

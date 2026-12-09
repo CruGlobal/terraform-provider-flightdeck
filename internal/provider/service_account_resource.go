@@ -64,16 +64,24 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"give the application a token with `flightdeck_service_account_api_token`.\n\n" +
 			"**Every read and write needs a token whose user is a workspace owner or admin.**\n\n" +
 			"`email_address` names the account and can't be changed, so a new address replaces it. Flightdeck stores " +
-			"addresses in lower case, so write it in lower case, with no spaces at either end. An address that " +
+			"addresses in lower case, so write it in lower case, with no spaces at either end. **A new service " +
+			"account's address must have `machineuser` or `test` in its domain**, the part after the `@`, such as " +
+			"`deploy-bot@machineusers.example.com` or `deploy-bot@test.example.com`. When no account in Flightdeck has " +
+			"the address yet, Flightdeck refuses any other domain at apply time, and nothing is created. An address " +
+			"that already belongs to a service account can be used whatever its domain, so accounts made before this " +
+			"rule can still be added. That is why the provider doesn't check the domain at plan time. An address that " +
 			"belongs to a person is refused. So is one that is already a service account in this workspace, and the " +
 			"error gives the id to import it with.\n\n" +
 			"`name` defaults to the part of the address before the `@`. **A service account can be in more than one " +
 			"workspace, and its name is the same in all of them.** If the address belongs to a service account that " +
-			"is already in another workspace, creating this resource adds that account to this workspace with the " +
-			"name it already has, and Flightdeck won't rename it while it is in the other workspace. So if `name` is " +
-			"set to something else, the apply fails, takes the account back out of this workspace, and names the name " +
-			"to use. A later rename is refused the same way. An account that was removed from every workspace comes " +
-			"back with the configured `name`, or the name it had when `name` is left out.\n\n" +
+			"is already in another workspace, creating this resource adds that account to this workspace, **but only " +
+			"when the provider token's user is an owner or admin of a workspace the account is already in.** " +
+			"Otherwise Flightdeck refuses it and nothing changes. To make a new account instead, use an address no " +
+			"other workspace uses, for example one with this workspace's name in it. An account added this way keeps " +
+			"the name it already has, and Flightdeck won't rename it while it is in the other workspace. So if `name` " +
+			"is set to something else, the apply fails, takes the account back out of this workspace, and names the " +
+			"name to use. A later rename is refused the same way. An account that was removed from every workspace " +
+			"comes back with the configured `name`, or the name it had when `name` is left out.\n\n" +
 			"Deleting the resource removes the account from this workspace only, along with its API tokens and " +
 			"project memberships here. Flightdeck never deletes the account itself, so creating it again with the " +
 			"same address brings back the same `id`.\n\n" +
@@ -94,7 +102,11 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 			"email_address": schema.StringAttribute{
 				MarkdownDescription: "The account's email address. It only names the account, so it need not reach a " +
 					"real inbox, but it must have one `@` and no spaces. Write it in lower case. At most 255 characters. " +
-					"Changing it replaces the account.",
+					"Changing it replaces the account. For a new account, the part after the `@` must have `machineuser` " +
+					"or `test` in it, such as `machineusers.example.com`; Flightdeck checks this when the apply creates " +
+					"the account. An address that already belongs to a service account is used whatever its domain, " +
+					"but if that account is in another workspace, it is added here only when the provider token's user " +
+					"is an owner or admin of a workspace it is in.",
 				Required:      true,
 				Validators:    []validator.String{serviceAccountEmail{}, charLengthAtMost(255)},
 				PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
@@ -143,6 +155,9 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	created, answered, err := r.client.CreateServiceAccount(ctx, fields, client.PayloadKey("service_account", "", fields))
 	if err != nil {
 		if r.addAlreadyHereError(ctx, &resp.Diagnostics, email, err) {
+			return
+		}
+		if addCreateRefusedError(&resp.Diagnostics, email, err) {
 			return
 		}
 		addServiceAccountError(&resp.Diagnostics, "Error creating Flightdeck service account", err)
@@ -254,6 +269,55 @@ func (r *serviceAccountResource) addAlreadyHereError(ctx context.Context, diags 
 			"already has this address, remove one of them.\n\nThe API said: %s",
 			existing.EmailAddress, existing.ID, existing.Name, existing.ID, existing.ID, apiMessage(err)))
 	return true
+}
+
+// addCreateRefusedError explains the two refusals of a create that depend on
+// who already has the address, which the plan can't know: a new account's
+// address with neither "machineuser" nor "test" in its domain, and an
+// account in another workspace that the token's user may not add here. It
+// reports whether err was one of them.
+func addCreateRefusedError(diags *diag.Diagnostics, email string, err error) bool {
+	switch {
+	case isNewAddressDomainRefusal(err):
+		diags.AddAttributeError(pathRoot("email_address"), "A new service account needs \"machineuser\" or \"test\" in its address",
+			fmt.Sprintf("No account in Flightdeck has the address %s, so this apply would make a new service account. "+
+				"A new service account's address must have \"machineuser\" or \"test\" in its domain, the part after "+
+				"the @, such as deploy-bot@machineusers.example.com. Nothing was created. Change `email_address` to such "+
+				"an address and apply again.\n\n"+
+				"The plan didn't catch this because the rule is only for new accounts: an address that already belongs "+
+				"to a service account can be used whatever its domain.\n\nThe API said: %s", email, apiMessage(err)))
+		return true
+	case isJoinRefusal(err):
+		diags.AddAttributeError(pathRoot("email_address"), "This service account can't be added to this workspace",
+			fmt.Sprintf("%s belongs to a service account Flightdeck already has, and Flightdeck refused to add it to "+
+				"this workspace. A service account that is already in another workspace is added only when the "+
+				"token's user is an owner or admin of a workspace the account is in. Nothing was changed.\n\n"+
+				"To add it, apply with a provider token whose user is an owner or admin of a workspace the account is "+
+				"in, or have this token's user made an admin of one. To make a new service account instead, change "+
+				"`email_address` to an address no other workspace uses, for example one with this workspace's name in "+
+				"it.\n\nThe API said: %s", email, apiMessage(err)))
+		return true
+	}
+	return false
+}
+
+// isNewAddressDomainRefusal reports Flightdeck refusing to make a new
+// service account because its address has neither "machineuser" nor "test"
+// in its domain.
+func isNewAddressDomainRefusal(err error) bool {
+	msg := apiMessage(err)
+	return client.HasCode(err, client.CodeInvalidAttribute) &&
+		strings.HasPrefix(msg, "email_address ") && strings.Contains(msg, `"machineuser" or "test"`)
+}
+
+// isJoinRefusal reports Flightdeck refusing to add a service account that is
+// in another workspace, because the token's user is not an owner or admin of
+// a workspace it is in. Flightdeck's words don't say which workspace that is,
+// or that there is one.
+func isJoinRefusal(err error) bool {
+	msg := apiMessage(err)
+	return client.HasCode(err, client.CodeInvalidAttribute) &&
+		strings.HasPrefix(msg, "email_address ") && strings.HasSuffix(msg, " can't be added to this workspace")
 }
 
 func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {

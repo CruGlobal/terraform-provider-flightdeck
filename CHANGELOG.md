@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.18.0](https://github.com/CruGlobal/terraform-provider-flightdeck/compare/v0.17.0...v0.18.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* leave a teamspace's lead alone when lead_id is left out ([#79](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/79))
+
+### Added
+
+* add flightdeck_project_board_columns and flightdeck_teamspace_board_columns ([#80](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/80)) ([d39b1cd](https://github.com/CruGlobal/terraform-provider-flightdeck/commit/d39b1cd51e3dc72f9f656165f100e1d1a29f863a))
+
+
+### Fixed
+
+* explain the service account address and join rules ([#78](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/78)) ([adc01c0](https://github.com/CruGlobal/terraform-provider-flightdeck/commit/adc01c0a509ffd4c18aca852fb8d60669efd10c7))
+* leave a teamspace's lead alone when lead_id is left out ([#79](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/79)) ([134bf97](https://github.com/CruGlobal/terraform-provider-flightdeck/commit/134bf97d784e98502342933efca679ce5e1e54a2))
+
 ## [0.17.0](https://github.com/CruGlobal/terraform-provider-flightdeck/compare/v0.16.0...v0.17.0) (2026-11-18)
 
 

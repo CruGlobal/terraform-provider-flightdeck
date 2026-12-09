@@ -27,6 +27,10 @@ import (
 // DefaultToken is the personal access token the fake accepts unless changed.
 const DefaultToken = "fd_pat_test_token_0123456789"
 
+// TokenUserID is the user id of the seeded workspace member who owns the
+// token. Whether that user is a workspace admin is SetWorkspaceAdmin's call.
+const TokenUserID int64 = 1
+
 // User is a workspace member. Kind is "human" or "service" (empty reads as
 // human); a service account is visible in the directory only to a workspace
 // admin.
@@ -168,7 +172,7 @@ func New(t testing.TB) *Server {
 		workspaceAdmin: true,
 	}
 	s.members = []User{
-		{ID: 1, Name: "Token Owner", Email: "owner@example.com", Role: "admin", Kind: KindHuman},
+		{ID: TokenUserID, Name: "Token Owner", Email: "owner@example.com", Role: "admin", Kind: KindHuman},
 		{ID: 2, Name: "Alex Example", Email: "alex@example.com", Role: "member", Kind: KindHuman},
 		{ID: 3, Name: "Sam Sample", Email: "sam@example.com", Role: "guest", Kind: KindHuman},
 		{ID: 4, Name: "Deploy Bot", Email: "deploy-bot@example.com", Role: "member", Kind: KindService},
@@ -272,7 +276,8 @@ func (s *Server) DelayResponses(method, pathSuffix string, delay time.Duration, 
 func (s *Server) OmitErrorCodes(on bool) { s.omitCodes.Store(on) }
 
 // SetWorkspaceAdmin controls whether the token's user is treated as a
-// workspace admin (required for webhooks and the self-healing block).
+// workspace admin (required for webhooks and the self-healing block, and,
+// unless that user leads the team, for changing a teamspace's lead).
 func (s *Server) SetWorkspaceAdmin(admin bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

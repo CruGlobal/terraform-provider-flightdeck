@@ -68,6 +68,12 @@ func (r *labelResource) Schema(_ context.Context, _ resource.SchemaRequest, resp
 		MarkdownDescription: "Manages a label within a Flightdeck project.\n\n" +
 			"A new project comes with starter labels (Bug, Feature, Enhancement, Documentation, Tech debt); import one " +
 			"to manage it.\n\n" +
+			"**A label something depends on cannot be deleted.** Flightdeck refuses to delete a label (422) while an " +
+			"automation rule's condition names it, a turned-off rule included, or a saved view filters on it, by id " +
+			"or by name in its query. Deleting it would change what that rule or view matches. The error lists what " +
+			"uses it, and the label stays in Flightdeck and in state. Change those rules and views first, then apply " +
+			"again. A label used only as a template's default label or by a rule's add-label action is deleted, and " +
+			"Flightdeck drops it from those (a rule left with nothing to do is turned off).\n\n" +
 			"Import by numeric id: `terraform import flightdeck_label.bug 23`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.Int64Attribute{

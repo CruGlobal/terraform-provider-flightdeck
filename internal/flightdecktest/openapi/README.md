@@ -6,8 +6,8 @@ OpenAPI 3.1 document a Flightdeck instance serves at
 every answer it sends against it (`openapi.go`), so a test fails when the
 fake says something the real API would not.
 
-- **Copied from:** Flightdeck commit `8c50b347`
-- **Copied on:** 2026-11-19
+- **Copied from:** Flightdeck commit `1940a3a8`
+- **Copied on:** 2026-12-09
 
 The copy differs from what Flightdeck serves in two ways, both made by
 `refresh/`: the host names in its `servers` list are replaced with

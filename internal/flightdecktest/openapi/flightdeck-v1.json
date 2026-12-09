@@ -3,7 +3,7 @@
   "info": {
     "title": "Flightdeck REST API",
     "version": "1",
-    "description": "The Flightdeck REST API lets a script or an app read and change work items, projects and their settings. Every request needs an API token, sent as a bearer token, and acts in the token's workspace. Lists are paged and come back as `{results, meta}`. Errors come back as `{error, code}`; branch on `code`. This document lists each endpoint and the exact fields it takes and returns. For what the fields mean and the rules behind them, read the help at https://flightdeck.example.com/help/api."
+    "description": "The Flightdeck REST API lets a script or an app read and change work items, projects and their settings. Every request needs an API token, sent as a bearer token, and acts in the token's workspace. Lists are paged and come back as `{results, meta}`. Errors come back as `{error, code}`; branch on `code`. A URL under /api/v1 that no endpoint serves is a 404 `not_found`, and one that exists but not for your HTTP verb is a 405 `method_not_allowed` with an `Allow` header, both in that shape and neither needing a token. This document lists each endpoint and the exact fields it takes and returns. For what the fields mean and the rules behind them, read the help at https://flightdeck.example.com/help/api."
   },
   "externalDocs": {
     "description": "REST API help",
@@ -149,6 +149,13 @@
       "description": "What happens when an incident opens.",
       "externalDocs": {
         "url": "https://flightdeck.example.com/help/api#incident-rules"
+      }
+    },
+    {
+      "name": "Board columns",
+      "description": "How a project's or a teamspace's board groups states into columns.",
+      "externalDocs": {
+        "url": "https://flightdeck.example.com/help/api#board-columns"
       }
     },
     {
@@ -1386,6 +1393,7 @@
           {
             "name": "order_by",
             "in": "query",
+            "description": "`stakeholder_rank` is the project's Priorities order: ranked items first, then the rest.",
             "schema": {
               "type": "string",
               "enum": [
@@ -1394,7 +1402,8 @@
                 "updated",
                 "priority",
                 "start_date",
-                "target_date"
+                "target_date",
+                "stakeholder_rank"
               ]
             }
           },
@@ -2077,6 +2086,11 @@
         "operationId": "updateSprint",
         "summary": "Update a sprint",
         "description": "Needs the manage structure capability. Changes only the keys you send.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/SprintUpdate"
         },
@@ -2124,6 +2138,11 @@
         "operationId": "replaceSprint",
         "summary": "Update a sprint (PUT)",
         "description": "The same as PATCH. It changes only the keys you send.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/SprintUpdate"
         },
@@ -2221,6 +2240,11 @@
         "summary": "Update a sprint (old path)",
         "deprecated": true,
         "description": "The old name of `PATCH /api/v1/sprints/{id}`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/SprintUpdate"
         },
@@ -2269,6 +2293,11 @@
         "summary": "Update a sprint (old path, PUT)",
         "deprecated": true,
         "description": "The same as PATCH on the old path.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/SprintUpdate"
         },
@@ -2475,6 +2504,11 @@
         "operationId": "updateEpic",
         "summary": "Update an epic",
         "description": "Needs the manage structure capability. Changes only the keys you send. There is no REST create; the MCP `create_epic` tool makes one.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/EpicUpdate"
         },
@@ -2522,6 +2556,11 @@
         "operationId": "replaceEpic",
         "summary": "Update an epic (PUT)",
         "description": "The same as PATCH. It changes only the keys you send.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/EpicUpdate"
         },
@@ -2626,6 +2665,11 @@
         "summary": "Update the epic that replaced a module (old path)",
         "deprecated": true,
         "description": "Takes an `epic` body, or the old `project_module` one.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/ModuleUpdate"
         },
@@ -2674,6 +2718,11 @@
         "summary": "Update the epic that replaced a module (old path, PUT)",
         "deprecated": true,
         "description": "The same as PATCH on the old path.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IfMatch"
+          }
+        ],
         "requestBody": {
           "$ref": "#/components/requestBodies/ModuleUpdate"
         },
@@ -3568,6 +3617,148 @@
         "responses": {
           "204": {
             "$ref": "#/components/responses/NoContent"
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/teamspaces/{teamspace_id}/board-columns": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/TeamspaceId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "getTeamspaceBoardColumns",
+        "summary": "Get a teamspace's board columns",
+        "description": "Any workspace member can read them. Only statuses of projects you can read are shown.",
+        "responses": {
+          "200": {
+            "description": "The columns, as the board shows them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsTeamspace"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "$ref": "#/components/responses/ReadBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ReadUnprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "updateTeamspaceBoardColumns",
+        "summary": "Change a teamspace's board columns",
+        "description": "Only the team's lead and workspace owners and admins. Statuses of the team's projects are matched by name, and ones only in projects you can't read keep their place. Send `columns`, or `mode: per_status` for one column per status. Every status sits in one column: one you leave out gets its own, and an unknown one drops out. The change doesn't move `lock_version`, so there is no `If-Match`. Send `base_columns` from a read instead, and a change made since is a 409 `stale_object`.",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/BoardColumnsTeamspaceUpdate"
+        },
+        "responses": {
+          "200": {
+            "description": "The columns after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsTeamspace"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "replaceTeamspaceBoardColumns",
+        "summary": "Change a teamspace's board columns (PUT)",
+        "description": "The same as PATCH.",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/BoardColumnsTeamspaceUpdate"
+        },
+        "responses": {
+          "200": {
+            "description": "The columns after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsTeamspace"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/BadRequest"
@@ -5662,6 +5853,148 @@
         }
       }
     },
+    "/api/v1/projects/{project_id}/board-columns": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/ProjectId"
+        }
+      ],
+      "get": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "getProjectBoardColumns",
+        "summary": "Get a project's board columns",
+        "description": "Needs the react capability.",
+        "responses": {
+          "200": {
+            "description": "The columns, as the board shows them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsProject"
+                }
+              }
+            }
+          },
+          "304": {
+            "$ref": "#/components/responses/NotModified"
+          },
+          "400": {
+            "$ref": "#/components/responses/ReadBadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ReadUnprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "updateProjectBoardColumns",
+        "summary": "Change a project's board columns",
+        "description": "Needs the manage structure capability, as the web does. Send `columns`, or `mode: per_status` for one column per state. Every state sits in one column: one you leave out gets its own, and an unknown one drops out. The change doesn't move `lock_version`, so there is no `If-Match`. Send `base_columns` from a read instead, and a change made since is a 409 `stale_object`.",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/BoardColumnsProjectUpdate"
+        },
+        "responses": {
+          "200": {
+            "description": "The columns after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsProject"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Board columns"
+        ],
+        "operationId": "replaceProjectBoardColumns",
+        "summary": "Change a project's board columns (PUT)",
+        "description": "The same as PATCH.",
+        "requestBody": {
+          "$ref": "#/components/requestBodies/BoardColumnsProjectUpdate"
+        },
+        "responses": {
+          "200": {
+            "description": "The columns after the change.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BoardColumnsProject"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          },
+          "422": {
+            "$ref": "#/components/responses/Unprocessable"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
     "/api/v1/projects/{project_id}/slack-channel": {
       "parameters": [
         {
@@ -7559,7 +7892,7 @@
         }
       },
       "BadRequest": {
-        "description": "`bad_request`: the body is missing its root key, is not an object, is not valid JSON or is too complex; or a write has a query string; or an `If-Match` is not a version; or the URL or body holds text that is not valid UTF-8, or a %-escape that doesn't decode. `body_not_allowed`: a GET carried a body.",
+        "description": "`bad_request`: the body is missing its root key, is not an object, is not valid JSON or is too complex; or a write has a query string; or an `If-Match` is not a version; or the URL or body holds text that is not valid UTF-8, or a %-escape that doesn't decode; or a form or multipart body can't be read (a bad charset, file name or part header, a body that ends early, or too many parts); or the `Content-Type` header is not a media type (`json` instead of `application/json`). The token is checked first. `body_not_allowed`: a GET carried a body.",
         "content": {
           "application/json": {
             "schema": {
@@ -7570,6 +7903,34 @@
       },
       "ReadBadRequest": {
         "description": "`body_not_allowed`: a GET carried a body, which is refused before the token is checked. Filters go in the query string. `bad_request`: the URL holds text that is not valid UTF-8, or a %-escape that doesn't decode.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "UnknownPath": {
+        "description": "`not_found`: no endpoint serves this URL, which is not the same as a record that isn't there. This answer needs no token. A dot in the middle of a path (`/projects/5.0/work_items`) is one of these.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "MethodNotAllowed": {
+        "description": "`method_not_allowed`: this URL exists, but not for this HTTP verb (a PATCH of a read-only resource, an OPTIONS). `Allow` lists the verbs it takes. This answer needs no token.",
+        "headers": {
+          "Allow": {
+            "description": "The verbs this URL takes, such as `GET, POST`.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
         "content": {
           "application/json": {
             "schema": {
@@ -7950,7 +8311,8 @@
               "properties": {
                 "comment": {
                   "type": "object",
-                  "description": "Keys other than these are ignored.",
+                  "additionalProperties": false,
+                  "description": "An unknown or read-only key is a 422 naming it.",
                   "required": [
                     "body"
                   ],
@@ -8068,7 +8430,8 @@
               "properties": {
                 "intake_item": {
                   "type": "object",
-                  "description": "Keys other than these are ignored.",
+                  "additionalProperties": false,
+                  "description": "An unknown or read-only key is a 422 naming it.",
                   "required": [
                     "title"
                   ],
@@ -8640,6 +9003,42 @@
           }
         }
       },
+      "BoardColumnsProjectUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "board_columns"
+              ],
+              "properties": {
+                "board_columns": {
+                  "$ref": "#/components/schemas/BoardColumnsProjectWrite"
+                }
+              }
+            }
+          }
+        }
+      },
+      "BoardColumnsTeamspaceUpdate": {
+        "required": true,
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": [
+                "board_columns"
+              ],
+              "properties": {
+                "board_columns": {
+                  "$ref": "#/components/schemas/BoardColumnsTeamspaceWrite"
+                }
+              }
+            }
+          }
+        }
+      },
       "SlackChannelUpdate": {
         "required": false,
         "content": {
@@ -8937,7 +9336,8 @@
               "wrong_app",
               "app_taken",
               "invalid_signature",
-              "body_not_allowed"
+              "body_not_allowed",
+              "method_not_allowed"
             ]
           },
           "id": {
@@ -10744,7 +11144,8 @@
       },
       "WorkItemWrite": {
         "type": "object",
-        "description": "Keys this endpoint doesn't know are ignored. Every id must belong to this project or workspace, or the whole write is a 422 naming the field.",
+        "additionalProperties": false,
+        "description": "An unknown or read-only key (`id`, `key`, `url`, `project_id`, `state`, `updated_at`, and the other keys a GET returns that aren't listed here) is a 422 naming it. Every id must belong to this project or workspace, or the whole write is a 422 naming the field.",
         "externalDocs": {
           "url": "https://flightdeck.example.com/help/api"
         },
@@ -10767,7 +11168,7 @@
               "string",
               "null"
             ],
-            "description": "A number, or null to clear it."
+            "description": "A number. null or \"\" clears it. true, [] and {} are a 422."
           },
           "draft": {
             "allOf": [
@@ -10995,6 +11396,7 @@
           "status",
           "start_date",
           "end_date",
+          "lock_version",
           "created_at",
           "updated_at"
         ],
@@ -11027,6 +11429,9 @@
           "end_date": {
             "type": "string",
             "format": "date"
+          },
+          "lock_version": {
+            "$ref": "#/components/schemas/LockVersion"
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -11096,7 +11501,8 @@
       },
       "SprintWrite": {
         "type": "object",
-        "description": "Keys this endpoint doesn't know are ignored.",
+        "additionalProperties": false,
+        "description": "An unknown or read-only key (`id`, `project_id`, `status`, `progress_percent`, `created_at`, `updated_at`) is a 422.",
         "properties": {
           "name": {
             "type": "string"
@@ -11134,6 +11540,9 @@
                 "const": ""
               }
             ]
+          },
+          "lock_version": {
+            "$ref": "#/components/schemas/LockVersionWrite"
           }
         }
       },
@@ -11195,6 +11604,7 @@
           "completed_count",
           "progress_percent",
           "estimate_rollup",
+          "lock_version",
           "created_at",
           "updated_at"
         ],
@@ -11266,6 +11676,9 @@
           },
           "estimate_rollup": {
             "$ref": "#/components/schemas/EstimateRollup"
+          },
+          "lock_version": {
+            "$ref": "#/components/schemas/LockVersion"
           },
           "created_at": {
             "$ref": "#/components/schemas/Timestamp"
@@ -11404,7 +11817,8 @@
       },
       "EpicWrite": {
         "type": "object",
-        "description": "Keys this endpoint doesn't know are ignored.",
+        "additionalProperties": false,
+        "description": "An unknown or read-only key (`id`, `project_id`, `legacy_module_id`, `created_at`, `updated_at`) is a 422.",
         "externalDocs": {
           "url": "https://flightdeck.example.com/help/api#epics"
         },
@@ -11442,6 +11856,9 @@
           },
           "target_date": {
             "$ref": "#/components/schemas/NullableDateWrite"
+          },
+          "lock_version": {
+            "$ref": "#/components/schemas/LockVersionWrite"
           }
         }
       },
@@ -14093,6 +14510,144 @@
             "deprecated": true
           }
         ]
+      },
+      "BoardColumnsProjectColumn": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The column's name. Left out, it shows its first state's name."
+          },
+          "state_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "The states in the column, in order."
+          }
+        },
+        "required": [
+          "state_ids"
+        ]
+      },
+      "BoardColumnsProject": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "custom": {
+            "type": "boolean",
+            "description": "False when no list is set, so each state has its own column."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardColumnsProjectColumn"
+            }
+          },
+          "base_columns": {
+            "type": "string",
+            "description": "Send it back as `base_columns` so a change made since is refused."
+          }
+        },
+        "required": [
+          "custom",
+          "columns",
+          "base_columns"
+        ]
+      },
+      "BoardColumnsProjectWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Send `columns`, or `mode: per_status`, not both. See /help/api for what the rules mean.",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardColumnsProjectColumn"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "per_status",
+              "custom"
+            ]
+          },
+          "base_columns": {
+            "type": "string",
+            "description": "The `base_columns` of the read this change is based on."
+          }
+        }
+      },
+      "BoardColumnsTeamspaceColumn": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The column's name. Left out, it shows its first status's name."
+          },
+          "state_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The statuss in the column, in order."
+          }
+        },
+        "required": [
+          "state_names"
+        ]
+      },
+      "BoardColumnsTeamspace": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "custom": {
+            "type": "boolean",
+            "description": "False when no list is set, so each status has its own column."
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardColumnsTeamspaceColumn"
+            }
+          },
+          "base_columns": {
+            "type": "string",
+            "description": "Send it back as `base_columns` so a change made since is refused."
+          }
+        },
+        "required": [
+          "custom",
+          "columns",
+          "base_columns"
+        ]
+      },
+      "BoardColumnsTeamspaceWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Send `columns`, or `mode: per_status`, not both. See /help/api for what the rules mean.",
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BoardColumnsTeamspaceColumn"
+            }
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "per_status",
+              "custom"
+            ]
+          },
+          "base_columns": {
+            "type": "string",
+            "description": "The `base_columns` of the read this change is based on."
+          }
+        }
       },
       "SelfHealingConfig": {
         "type": "object",

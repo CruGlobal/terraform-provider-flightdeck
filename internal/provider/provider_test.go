@@ -57,6 +57,7 @@ var liveReady = map[string]bool{
 	"agent_work":            true,
 	"teamspace":             true,
 	"service_account":       true,
+	"board_columns":         true,
 }
 
 // testEnv is what a test needs to point the provider at a backend.

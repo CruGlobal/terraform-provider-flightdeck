@@ -169,6 +169,8 @@ func (p *flightdeckProvider) Resources(_ context.Context) []func() resource.Reso
 		NewTeamspaceProjectResource,
 		NewServiceAccountResource,
 		NewServiceAccountAPITokenResource,
+		NewProjectBoardColumnsResource,
+		NewTeamspaceBoardColumnsResource,
 	}
 }
 

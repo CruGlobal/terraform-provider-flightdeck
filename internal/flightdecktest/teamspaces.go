@@ -70,6 +70,10 @@ type teamspaceStore struct {
 const (
 	guestRefusal      = "Workspace guests can't do this. Ask a workspace admin to make you a member."
 	capabilityRefusal = "Your project role does not permit this action (missing capability: %s)."
+	// NotLeadRefusal is the API's 403 for a change to an existing team's lead
+	// by a token whose user is neither that team's lead nor a workspace owner
+	// or admin.
+	NotLeadRefusal = "Only the teamspace's lead and workspace owners and admins can change who leads it."
 )
 
 func init() {
@@ -265,6 +269,13 @@ func (s *Server) refuseGuest(w http.ResponseWriter) bool {
 		return true
 	}
 	return false
+}
+
+// leadEditable reports whether the token's user may change who leads t: a
+// workspace owner or admin, or the user t's stored lead names. The guest
+// floor is asked before this. Called with s.mu held.
+func (s *Server) leadEditable(t *Teamspace) bool {
+	return s.workspaceAdmin || (t.LeadID != nil && *t.LeadID == TokenUserID)
 }
 
 func (s *Server) isWorkspaceUser(id int64) bool {
@@ -465,6 +476,14 @@ func (s *Server) updateTeamspace(w http.ResponseWriter, r *http.Request) {
 	candidate := *t
 	if status, code, msg := s.applyTeamspaceAttrs(&candidate, attrs); status != 0 {
 		writeError(w, status, code, msg)
+		return
+	}
+	// Only the team's current lead or a workspace owner or admin may change
+	// who leads it. Asked after the apply, like the API, so sending back the
+	// lead the team already has is fine for anyone, and clearing a lead is a
+	// change. Nothing is saved.
+	if !equalPtr(candidate.LeadID, t.LeadID) && !s.leadEditable(t) {
+		writeError(w, http.StatusForbidden, "forbidden", NotLeadRefusal)
 		return
 	}
 	// Like the API, a write that changes nothing leaves lock_version and

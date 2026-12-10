@@ -1068,8 +1068,9 @@ func TestAgentWork_modelsContract(t *testing.T) {
 		`models.implement-work-item must be one of: sonnet-5-5, got "opus-5-5"`)
 	fake.SetAgentWorkModelsOffered("sonnet-5-5", "opus-5-5")
 
-	// A Flightdeck that has the other four newer settings but not models: the
-	// key is not read, and is unknown on a write.
+	// A Flightdeck that has the four newer settings added before models, but
+	// not models (nor send_incidents, which came after it): the key is not
+	// read, and is unknown on a write.
 	mustWrite(Fields{"models": both})
 	fake.SetAgentWorkModelsSupported(false)
 	if aw, err = c.GetAgentWork(ctx, project); err != nil {
@@ -1096,8 +1097,8 @@ func TestAgentWork_modelsContract(t *testing.T) {
 		t.Fatalf("this Flightdeck takes a write without models: send_errors %s, models %v", show(got.SendErrors), got.Models)
 	}
 
-	// A Flightdeck older than all five names all five, sorted, as the API
-	// does.
+	// A Flightdeck older than all of them names the five sent, sorted, as the
+	// API does.
 	fake.SetAgentWorkAutoMergeSupported(false)
 	_, err = write(Fields{"models": both, "send_errors": true, "wait_for_checks": false, "send_ci_failures": false, "auto_merge": false})
 	apiErr, ok := AsError(err)
@@ -1110,12 +1111,272 @@ func TestAgentWork_modelsContract(t *testing.T) {
 	}
 }
 
+// The fake's send_incidents follows the API's contract, the same rule as
+// send_errors: it is false until set, true and false are values, a null or a
+// blank is no opinion, leaving the key out leaves it alone, and any other
+// value is a 422 invalid_attribute naming the key. The read also carries
+// send_incidents_since, which the fake stamps when send_incidents turns on,
+// clears when it turns off, and refuses on a write as read-only, as the API
+// does. A Flightdeck older than the setting reads without either key and
+// refuses any write naming them, whatever the value, as unknown keys. The
+// provider's tests lean on this, so it is checked here directly, including a
+// Flightdeck that has the other five newer settings but not this one, and one
+// older than all six.
+func TestAgentWork_sendIncidentsContract(t *testing.T) {
+	ctx := context.Background()
+	fake := flightdecktest.New(t)
+	c, err := New(fake.URL, fake.Token())
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := fake.AddProject("Send incidents", "SIN").ID
+	// read is the raw read, for the keys AgentWork does not carry.
+	read := func() map[string]any {
+		t.Helper()
+		got, err := GetResource[map[string]any](ctx, c, agentWorkPath(project), agentWorkRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	// since reads send_incidents_since as the API sends it, and whether the
+	// read has the key at all.
+	since := func() (any, bool) {
+		t.Helper()
+		v, ok := read()["send_incidents_since"]
+		return v, ok
+	}
+	stamped := func(what string) string {
+		t.Helper()
+		v, ok := since()
+		str, isStr := v.(string)
+		if !ok || !isStr {
+			t.Fatalf("%s: send_incidents_since must be a time, got %#v (present: %t)", what, v, ok)
+		}
+		if _, err := time.Parse(time.RFC3339, str); err != nil {
+			t.Fatalf("%s: send_incidents_since %q is not RFC 3339: %v", what, str, err)
+		}
+		return str
+	}
+	cleared := func(what string) {
+		t.Helper()
+		if v, ok := since(); !ok || v != nil {
+			t.Fatalf("%s: send_incidents_since must read null, got %#v (present: %t)", what, v, ok)
+		}
+	}
+
+	aw, err := c.GetAgentWork(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !aw.ReportsSendIncidents() || *aw.SendIncidents {
+		t.Fatalf("an unsaved project reads send_incidents false, got %s (reported: %t)", show(aw.SendIncidents), aw.ReportsSendIncidents())
+	}
+	cleared("an unsaved project")
+	version := aw.LockVersion
+	write := func(fields Fields) (*AgentWork, error) {
+		t.Helper()
+		got, err := c.UpdateAgentWork(ctx, project, fields, version)
+		if err == nil {
+			version = got.LockVersion
+		}
+		return got, err
+	}
+	mustWrite := func(fields Fields) *AgentWork {
+		t.Helper()
+		got, err := write(fields)
+		if err != nil {
+			t.Fatalf("writing %v: %v", fields, err)
+		}
+		return got
+	}
+	want := func(got *AgentWork, want bool, what string) {
+		t.Helper()
+		if got.SendIncidents == nil || *got.SendIncidents != want {
+			t.Fatalf("%s: send_incidents reads %s, want %t", what, show(got.SendIncidents), want)
+		}
+	}
+	othersAre := func(got *AgentWork, autoMerge, sendCIFailures, sendErrors, waitForChecks bool) {
+		t.Helper()
+		if got.AutoMerge == nil || *got.AutoMerge != autoMerge || got.SendCIFailures == nil || *got.SendCIFailures != sendCIFailures ||
+			got.SendErrors == nil || *got.SendErrors != sendErrors || got.WaitForChecks == nil || *got.WaitForChecks != waitForChecks {
+			t.Fatalf("setting send_incidents must leave the other switches alone, got auto_merge %s, send_ci_failures %s, "+
+				"send_errors %s, wait_for_checks %s", show(got.AutoMerge), show(got.SendCIFailures), show(got.SendErrors), show(got.WaitForChecks))
+		}
+	}
+
+	got := mustWrite(Fields{"send_incidents": true})
+	want(got, true, "set true")
+	if got.LockVersion != 1 {
+		t.Fatalf("the first write that changes something creates the row at 1, got %d", got.LockVersion)
+	}
+	othersAre(got, false, false, false, true)
+	first := stamped("turned on")
+	// The two switches keep their own times: turning send_incidents on leaves
+	// send_errors_since null.
+	if v := read()["send_errors_since"]; v != nil {
+		t.Fatalf("turning send_incidents on stamped send_errors_since %#v", v)
+	}
+
+	// A null or a blank is no opinion: nothing changes, no version moves, and
+	// the time it was turned on stays.
+	for _, blank := range []any{nil, "", "  ", "\t\n\v\f\r ", "\x00", " \x00\t"} {
+		got = mustWrite(Fields{"send_incidents": blank})
+		want(got, true, fmt.Sprintf("a blank %#v", blank))
+		if got.LockVersion != 1 {
+			t.Fatalf("a blank %#v moved lock_version to %d", blank, got.LockVersion)
+		}
+	}
+	if now := stamped("after the blanks"); now != first {
+		t.Fatalf("a blank moved send_incidents_since from %s to %s", first, now)
+	}
+
+	// Leaving the key out leaves it alone, and so do the other switches,
+	// send_errors and its own time included.
+	got = mustWrite(Fields{"max_in_progress": 2})
+	want(got, true, "a write without the key")
+	got = mustWrite(Fields{"auto_merge": true, "send_ci_failures": true, "send_errors": true, "wait_for_checks": false})
+	want(got, true, "a write of the other switches only")
+	if now := stamped("after send_errors turned on"); now != first {
+		t.Fatalf("turning send_errors on moved send_incidents_since from %s to %s", first, now)
+	}
+
+	// Setting it to what it already is changes nothing, so the time stays.
+	// Move the stored time back first, so a fresh stamp would show.
+	longAgo := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	fake.SetAgentWorkOutOfBand(project, func(row *flightdecktest.AgentWorkSetting) { row.SendIncidentsSince = &longAgo })
+	if aw, err = c.GetAgentWork(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	version = aw.LockVersion
+	got = mustWrite(Fields{"send_incidents": true})
+	if got.LockVersion != version {
+		t.Fatalf("writing send_incidents true when it is already true moved lock_version to %d", got.LockVersion)
+	}
+	if now := stamped("set to what it already is"); now != longAgo.Format(time.RFC3339) {
+		t.Fatalf("a write that changed nothing moved send_incidents_since to %s", now)
+	}
+
+	// send_incidents_since is the server's: refused as read-only, with its
+	// reason, and nothing else in the write is saved.
+	for _, value := range []any{"2026-10-01T00:00:00Z", nil} {
+		_, err := write(Fields{"send_incidents_since": value, "send_incidents": false, "max_in_progress": 3})
+		apiErr, ok := AsError(err)
+		if !ok || apiErr.Status != 422 || apiErr.Code != CodeInvalidAttribute ||
+			!strings.HasPrefix(apiErr.Message, "send_incidents_since is read-only over the API") ||
+			!strings.HasSuffix(apiErr.Message, "Flightdeck sets it when send_incidents changes: to now when it is turned on, and to null when it is turned off") {
+			t.Fatalf("writing send_incidents_since %#v: want a 422 invalid_attribute saying it is read-only, got %v", value, err)
+		}
+	}
+	if aw, err = c.GetAgentWork(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	want(aw, true, "after the refused send_incidents_since")
+	if aw.MaxInProgress != 2 {
+		t.Fatalf("a refused send_incidents_since must leave the rest of its write unsaved, max_in_progress is %d", aw.MaxInProgress)
+	}
+
+	got = mustWrite(Fields{"send_incidents": false})
+	want(got, false, "set false")
+	othersAre(got, true, true, true, false)
+	cleared("turned off")
+	// send_errors keeps its time when send_incidents goes off.
+	if v, ok := read()["send_errors_since"].(string); !ok || v == "" {
+		t.Fatalf("turning send_incidents off cleared send_errors_since: %#v", read()["send_errors_since"])
+	}
+
+	// Turned on again, it is stamped afresh.
+	got = mustWrite(Fields{"send_incidents": true})
+	want(got, true, "set true again")
+	if again := stamped("turned on again"); again == longAgo.Format(time.RFC3339) {
+		t.Fatalf("turning send_incidents on again kept the old send_incidents_since %s", again)
+	}
+	got = mustWrite(Fields{"send_incidents": false})
+	want(got, false, "set false again")
+
+	// Only a real JSON boolean is a value, refused in the API's words.
+	for _, tc := range []struct {
+		bad  any
+		echo string
+	}{
+		{"true", `"true"`}, {"false", `"false"`}, {1, "1"}, {0, "0"}, {[]any{}, "[]"}, {[]any{true}, "[true]"},
+		{map[string]any{}, "{}"}, {map[string]any{"on": true}, `{"on" => true}`},
+		{"yes", `"yes"`}, {" ", "\" \""},
+	} {
+		_, err := write(Fields{"send_incidents": tc.bad, "max_in_progress": 4})
+		apiErr, ok := AsError(err)
+		msg := "send_incidents must be true or false, got " + tc.echo
+		if !ok || apiErr.Status != 422 || apiErr.Code != CodeInvalidAttribute || apiErr.Message != msg {
+			t.Fatalf("writing send_incidents %#v: want a 422 invalid_attribute saying %q, got %v", tc.bad, msg, err)
+		}
+	}
+	if aw, err = c.GetAgentWork(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	want(aw, false, "after the refused writes")
+	if aw.MaxInProgress != 2 {
+		t.Fatalf("a refused send_incidents must leave the rest of its write unsaved, max_in_progress is %d", aw.MaxInProgress)
+	}
+
+	// A Flightdeck that has the other five newer settings but not
+	// send_incidents: neither key is read, and both are unknown on a write.
+	fake.SetAgentWorkSendIncidentsSupported(false)
+	if aw, err = c.GetAgentWork(ctx, project); err != nil {
+		t.Fatal(err)
+	}
+	if aw.ReportsSendIncidents() || !aw.ReportsModels() || !aw.ReportsAutoMerge() || !aw.ReportsSendCIFailures() ||
+		!aw.ReportsSendErrors() || !aw.ReportsWaitForChecks() {
+		t.Fatalf("this Flightdeck reads the other five newer settings but not send_incidents, got send_incidents %s, models %v, "+
+			"auto_merge %s, send_ci_failures %s, send_errors %s, wait_for_checks %s", show(aw.SendIncidents), aw.Models, show(aw.AutoMerge),
+			show(aw.SendCIFailures), show(aw.SendErrors), show(aw.WaitForChecks))
+	}
+	if v, ok := since(); ok {
+		t.Fatalf("this Flightdeck must not read send_incidents_since, got %#v", v)
+	}
+	version = aw.LockVersion
+	for _, value := range []any{true, false, nil, ""} {
+		_, err := write(Fields{"send_incidents": value, "send_errors": true})
+		apiErr, ok := AsError(err)
+		if !ok || apiErr.Status != 422 || apiErr.Code != CodeInvalidAttribute ||
+			!strings.HasPrefix(apiErr.Message, "unknown key: send_incidents (settable: enabled, kinds, models, auto_merge, send_ci_failures, send_errors, wait_for_checks, label_id, ") {
+			t.Fatalf("this Flightdeck must refuse send_incidents %#v as an unknown key and list the other switches as settable, got %v", value, err)
+		}
+		if strings.Contains(strings.TrimPrefix(apiErr.Message, "unknown key: send_incidents"), "send_incidents") {
+			t.Fatalf("this Flightdeck must not list send_incidents as settable: %s", apiErr.Message)
+		}
+	}
+	_, err = write(Fields{"send_incidents_since": "2026-10-01T00:00:00Z"})
+	if apiErr, ok := AsError(err); !ok || apiErr.Status != 422 || apiErr.Code != CodeInvalidAttribute ||
+		!strings.HasPrefix(apiErr.Message, "unknown key: send_incidents_since (settable: ") {
+		t.Fatalf("this Flightdeck must refuse send_incidents_since as an unknown key, not a read-only one, got %v", err)
+	}
+	got = mustWrite(Fields{"send_errors": false})
+	if got.SendErrors == nil || *got.SendErrors || got.ReportsSendIncidents() {
+		t.Fatalf("this Flightdeck takes a write without send_incidents: send_errors %s, send_incidents %s",
+			show(got.SendErrors), show(got.SendIncidents))
+	}
+
+	// A Flightdeck older than all six names all six, sorted, as the API does.
+	fake.SetAgentWorkAutoMergeSupported(false)
+	_, err = write(Fields{"send_incidents": true, "models": map[string]string{}, "send_errors": true, "wait_for_checks": true,
+		"send_ci_failures": false, "auto_merge": false})
+	apiErr, ok := AsError(err)
+	if !ok || apiErr.Status != 422 || apiErr.Code != CodeInvalidAttribute ||
+		!strings.HasPrefix(apiErr.Message, "unknown keys: auto_merge, models, send_ci_failures, send_errors, send_incidents, wait_for_checks (settable: enabled, kinds, label_id, ") {
+		t.Fatalf("a Flightdeck older than all six must refuse them as unknown keys, got %v", err)
+	}
+	if row := fake.AgentWorkOf(project); row == nil || row.SendIncidents || row.SendIncidentsSince != nil || row.SendErrors ||
+		row.WaitForChecks || !row.SendCIFailures || !row.AutoMerge {
+		t.Fatalf("the older Flightdecks' refusals must save nothing, got %+v", row)
+	}
+}
+
 // The fake acts as one Flightdeck release at a time, and releases are
 // ordered: auto_merge came first, then send_ci_failures, then
-// wait_for_checks, then send_errors, then models. So a fake older than
-// auto_merge knows none of them, and none knows a setting without the ones
-// before it. The older-Flightdeck tests of all five settings lean on this, so
-// the switches are checked here directly.
+// wait_for_checks, then send_errors, then models, then send_incidents. So a
+// fake older than auto_merge knows none of them, and none knows a setting
+// without the ones before it. The older-Flightdeck tests of all six settings
+// lean on this, so the switches are checked here directly.
 func TestAgentWork_fakeReleasesAreOrdered(t *testing.T) {
 	ctx := context.Background()
 	fake := flightdecktest.New(t)
@@ -1126,23 +1387,24 @@ func TestAgentWork_fakeReleasesAreOrdered(t *testing.T) {
 	project := fake.AddProject("Releases", "REL").ID
 	// Each setting's value is one the release takes when it knows the key.
 	values := map[string]any{"auto_merge": false, "send_ci_failures": false, "wait_for_checks": false, "send_errors": false,
-		"models": map[string]any{}}
-	knows := func(what string, autoMerge, sendCIFailures, waitForChecks, sendErrors, models bool) {
+		"models": map[string]any{}, "send_incidents": false}
+	knows := func(what string, autoMerge, sendCIFailures, waitForChecks, sendErrors, models, sendIncidents bool) {
 		t.Helper()
 		aw, err := c.GetAgentWork(ctx, project)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if aw.ReportsAutoMerge() != autoMerge || aw.ReportsSendCIFailures() != sendCIFailures || aw.ReportsWaitForChecks() != waitForChecks ||
-			aw.ReportsSendErrors() != sendErrors || aw.ReportsModels() != models {
-			t.Fatalf("%s: reads auto_merge %t, send_ci_failures %t, wait_for_checks %t, send_errors %t and models %t, want %t, %t, %t, %t and %t",
+			aw.ReportsSendErrors() != sendErrors || aw.ReportsModels() != models || aw.ReportsSendIncidents() != sendIncidents {
+			t.Fatalf("%s: reads auto_merge %t, send_ci_failures %t, wait_for_checks %t, send_errors %t, models %t and send_incidents %t, "+
+				"want %t, %t, %t, %t, %t and %t",
 				what, aw.ReportsAutoMerge(), aw.ReportsSendCIFailures(), aw.ReportsWaitForChecks(), aw.ReportsSendErrors(), aw.ReportsModels(),
-				autoMerge, sendCIFailures, waitForChecks, sendErrors, models)
+				aw.ReportsSendIncidents(), autoMerge, sendCIFailures, waitForChecks, sendErrors, models, sendIncidents)
 		}
 		// A write naming a setting the release lacks is refused as an unknown
 		// key; one it knows is taken.
 		for key, known := range map[string]bool{"auto_merge": autoMerge, "send_ci_failures": sendCIFailures,
-			"wait_for_checks": waitForChecks, "send_errors": sendErrors, "models": models} {
+			"wait_for_checks": waitForChecks, "send_errors": sendErrors, "models": models, "send_incidents": sendIncidents} {
 			_, err := c.UpdateAgentWork(ctx, project, Fields{key: values[key]}, aw.LockVersion)
 			switch {
 			case known && err != nil:
@@ -1157,74 +1419,95 @@ func TestAgentWork_fakeReleasesAreOrdered(t *testing.T) {
 		}
 	}
 
-	knows("the fake's default", true, true, true, true, true)
+	knows("the fake's default", true, true, true, true, true, true)
 	fake.SetAgentWorkAutoMergeSupported(false)
-	knows("auto_merge turned off", false, false, false, false, false)
+	knows("auto_merge turned off", false, false, false, false, false, false)
 	fake.SetAgentWorkAutoMergeSupported(true)
-	knows("auto_merge turned back on", true, false, false, false, false)
+	knows("auto_merge turned back on", true, false, false, false, false, false)
 	fake.SetAgentWorkSendCIFailuresSupported(true)
-	knows("send_ci_failures turned on", true, true, false, false, false)
+	knows("send_ci_failures turned on", true, true, false, false, false, false)
 	fake.SetAgentWorkSendCIFailuresSupported(false)
-	knows("send_ci_failures turned off", true, false, false, false, false)
+	knows("send_ci_failures turned off", true, false, false, false, false, false)
 	fake.SetAgentWorkAutoMergeSupported(true)
-	knows("auto_merge turned on, already known", true, false, false, false, false)
+	knows("auto_merge turned on, already known", true, false, false, false, false, false)
 	fake.SetAgentWorkRelease(flightdecktest.AgentWorkBeforeAutoMerge)
 	fake.SetAgentWorkSendCIFailuresSupported(false)
-	knows("send_ci_failures turned off below auto_merge", false, false, false, false, false)
+	knows("send_ci_failures turned off below auto_merge", false, false, false, false, false, false)
 	fake.SetAgentWorkSendCIFailuresSupported(true)
-	knows("send_ci_failures turned on below auto_merge", true, true, false, false, false)
+	knows("send_ci_failures turned on below auto_merge", true, true, false, false, false, false)
 	fake.SetAgentWorkRelease(flightdecktest.AgentWorkWithAutoMerge)
-	knows("the release with auto_merge", true, false, false, false, false)
+	knows("the release with auto_merge", true, false, false, false, false, false)
 	fake.SetAgentWorkWaitForChecksSupported(true)
-	knows("wait_for_checks turned on", true, true, true, false, false)
+	knows("wait_for_checks turned on", true, true, true, false, false, false)
 	fake.SetAgentWorkSendCIFailuresSupported(true)
-	knows("send_ci_failures turned on, already known", true, true, true, false, false)
+	knows("send_ci_failures turned on, already known", true, true, true, false, false, false)
 	fake.SetAgentWorkWaitForChecksSupported(false)
-	knows("wait_for_checks turned off", true, true, false, false, false)
+	knows("wait_for_checks turned off", true, true, false, false, false, false)
 	fake.SetAgentWorkRelease(flightdecktest.AgentWorkBeforeAutoMerge)
 	fake.SetAgentWorkWaitForChecksSupported(false)
-	knows("wait_for_checks turned off below auto_merge", false, false, false, false, false)
+	knows("wait_for_checks turned off below auto_merge", false, false, false, false, false, false)
 	fake.SetAgentWorkWaitForChecksSupported(true)
-	knows("wait_for_checks turned on below auto_merge", true, true, true, false, false)
+	knows("wait_for_checks turned on below auto_merge", true, true, true, false, false, false)
 	fake.SetAgentWorkSendCIFailuresSupported(false)
-	knows("send_ci_failures turned off from wait_for_checks", true, false, false, false, false)
+	knows("send_ci_failures turned off from wait_for_checks", true, false, false, false, false, false)
 	fake.SetAgentWorkSendErrorsSupported(true)
-	knows("send_errors turned on", true, true, true, true, false)
+	knows("send_errors turned on", true, true, true, true, false, false)
 	fake.SetAgentWorkWaitForChecksSupported(true)
-	knows("wait_for_checks turned on, already known", true, true, true, true, false)
+	knows("wait_for_checks turned on, already known", true, true, true, true, false, false)
 	fake.SetAgentWorkSendErrorsSupported(false)
-	knows("send_errors turned off", true, true, true, false, false)
+	knows("send_errors turned off", true, true, true, false, false, false)
 	fake.SetAgentWorkSendErrorsSupported(false)
-	knows("send_errors turned off again", true, true, true, false, false)
+	knows("send_errors turned off again", true, true, true, false, false, false)
 	fake.SetAgentWorkRelease(flightdecktest.AgentWorkBeforeAutoMerge)
 	fake.SetAgentWorkSendErrorsSupported(false)
-	knows("send_errors turned off below auto_merge", false, false, false, false, false)
+	knows("send_errors turned off below auto_merge", false, false, false, false, false, false)
 	fake.SetAgentWorkSendErrorsSupported(true)
-	knows("send_errors turned on below auto_merge", true, true, true, true, false)
+	knows("send_errors turned on below auto_merge", true, true, true, true, false, false)
 	fake.SetAgentWorkWaitForChecksSupported(false)
-	knows("wait_for_checks turned off from send_errors", true, true, false, false, false)
+	knows("wait_for_checks turned off from send_errors", true, true, false, false, false, false)
 	fake.SetAgentWorkSendErrorsSupported(true)
 	fake.SetAgentWorkSendCIFailuresSupported(false)
-	knows("send_ci_failures turned off from send_errors", true, false, false, false, false)
+	knows("send_ci_failures turned off from send_errors", true, false, false, false, false, false)
 	fake.SetAgentWorkSendErrorsSupported(true)
 	fake.SetAgentWorkAutoMergeSupported(false)
-	knows("auto_merge turned off from send_errors", false, false, false, false, false)
+	knows("auto_merge turned off from send_errors", false, false, false, false, false, false)
 	fake.SetAgentWorkModelsSupported(true)
-	knows("models turned on", true, true, true, true, true)
+	knows("models turned on", true, true, true, true, true, false)
 	fake.SetAgentWorkSendErrorsSupported(true)
-	knows("send_errors turned on, already known", true, true, true, true, true)
+	knows("send_errors turned on, already known", true, true, true, true, true, false)
 	fake.SetAgentWorkModelsSupported(false)
-	knows("models turned off", true, true, true, true, false)
+	knows("models turned off", true, true, true, true, false, false)
 	fake.SetAgentWorkModelsSupported(false)
-	knows("models turned off again", true, true, true, true, false)
+	knows("models turned off again", true, true, true, true, false, false)
 	fake.SetAgentWorkRelease(flightdecktest.AgentWorkBeforeAutoMerge)
 	fake.SetAgentWorkModelsSupported(false)
-	knows("models turned off below auto_merge", false, false, false, false, false)
+	knows("models turned off below auto_merge", false, false, false, false, false, false)
 	fake.SetAgentWorkModelsSupported(true)
-	knows("models turned on below auto_merge", true, true, true, true, true)
+	knows("models turned on below auto_merge", true, true, true, true, true, false)
 	fake.SetAgentWorkSendErrorsSupported(false)
-	knows("send_errors turned off from the newest", true, true, true, false, false)
+	knows("send_errors turned off from models", true, true, true, false, false, false)
 	fake.SetAgentWorkModelsSupported(true)
 	fake.SetAgentWorkAutoMergeSupported(false)
-	knows("auto_merge turned off from the newest", false, false, false, false, false)
+	knows("auto_merge turned off from models", false, false, false, false, false, false)
+	fake.SetAgentWorkSendIncidentsSupported(true)
+	knows("send_incidents turned on", true, true, true, true, true, true)
+	fake.SetAgentWorkModelsSupported(true)
+	knows("models turned on, already known", true, true, true, true, true, true)
+	fake.SetAgentWorkSendIncidentsSupported(false)
+	knows("send_incidents turned off", true, true, true, true, true, false)
+	fake.SetAgentWorkSendIncidentsSupported(false)
+	knows("send_incidents turned off again", true, true, true, true, true, false)
+	fake.SetAgentWorkRelease(flightdecktest.AgentWorkBeforeAutoMerge)
+	fake.SetAgentWorkSendIncidentsSupported(false)
+	knows("send_incidents turned off below auto_merge", false, false, false, false, false, false)
+	fake.SetAgentWorkSendIncidentsSupported(true)
+	knows("send_incidents turned on below auto_merge", true, true, true, true, true, true)
+	fake.SetAgentWorkModelsSupported(false)
+	knows("models turned off from the newest", true, true, true, true, false, false)
+	fake.SetAgentWorkSendIncidentsSupported(true)
+	fake.SetAgentWorkSendErrorsSupported(false)
+	knows("send_errors turned off from the newest", true, true, true, false, false, false)
+	fake.SetAgentWorkSendIncidentsSupported(true)
+	fake.SetAgentWorkAutoMergeSupported(false)
+	knows("auto_merge turned off from the newest", false, false, false, false, false, false)
 }

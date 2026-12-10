@@ -602,7 +602,7 @@ func TestProjectAgentWork_modelsOnAnOlderFlightdeckAtCreateWarns(t *testing.T) {
 		t.Fatalf("no create-time warning on agent_work.models; apply warnings: %s", describeWithPaths(warnings))
 	}
 	for _, w := range warnings {
-		for _, key := range []string{"auto_merge", "send_ci_failures", "send_errors", "wait_for_checks"} {
+		for _, key := range []string{"auto_merge", "send_ci_failures", "send_errors", "wait_for_checks", "send_incidents"} {
 			if strings.Contains(w.Summary, key) {
 				t.Errorf("only models was sent, so nothing may warn about %s: %s", key, w.Summary)
 			}
@@ -788,10 +788,12 @@ func TestProjectAgentWork_modelsConfiguredMeetsARollbackDuringApply(t *testing.T
 	})
 }
 
-// Creating a project that sets all five newer settings on a Flightdeck older
-// than all of them gives five warnings, one on each attribute, and no error,
-// so the new project isn't tainted. Once Flightdeck is upgraded to the newest
-// release, the next apply is an update of the same project.
+// Creating a project that sets the five newer settings up to models on a
+// Flightdeck older than all of them gives five warnings, one on each
+// attribute, and no error, so the new project isn't tainted. Once Flightdeck
+// is upgraded to the release with models, the next apply is an update of the
+// same project. send_incidents, which came after, has its own test of all
+// six.
 func TestProjectAgentWork_everyNewerSettingWithModelsAtCreateOnAFlightdeckOlderThanAll(t *testing.T) {
 	env := newTestEnv(t, "agent_work")
 	env.requireFake(t)
@@ -841,11 +843,12 @@ func TestProjectAgentWork_everyNewerSettingWithModelsAtCreateOnAFlightdeckOlderT
 	}
 }
 
-// Flightdeck is upgraded from below auto_merge to the newest release, or
-// rolled back from the newest to below auto_merge, between the plan and the
-// apply: all five newer settings change at once. Left unset, each keeps the
-// value the plan promised, and the next refresh adopts the server's for all
-// of them without planning anything.
+// Flightdeck is upgraded from below auto_merge to the release with models, or
+// rolled back from that release to below auto_merge, between the plan and the
+// apply: the five newer settings up to models change at once. Left unset,
+// each keeps the value the plan promised, and the next refresh adopts the
+// server's for all of them without planning anything. send_incidents, which
+// came after, has its own test of all six.
 func TestProjectAgentWork_everyNewerSettingWithModelsUnsetSurvivesAServerChangeDuringApply(t *testing.T) {
 	release := func(all bool) flightdecktest.AgentWorkRelease {
 		if all {

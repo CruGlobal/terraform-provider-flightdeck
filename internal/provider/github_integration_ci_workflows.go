@@ -167,11 +167,33 @@ func isCIWorkflowControl(r rune) bool {
 
 // ciWorkflowFold is the form Flightdeck compares two names in: Ruby's
 // String#downcase(:fold), full Unicode case folding, so "Straße" and
-// "STRASSE" are one name. x/text's folding agrees with Ruby's for every code
-// point but the Cherokee capitals, which Unicode folds to themselves and
-// x/text folds to the small letters; mapping the small letters back to the
-// capitals, as Unicode folds them, puts that right.
+// "STRASSE" are one name. Flightdeck's Ruby (3.4) folds by Unicode 15.0.0,
+// and x/text, built with go1.27 or later, by Unicode 17.0.0. They agree for
+// every code point but two kinds:
+//
+//   - The capitals added in Unicode 16 and 17 (isCapitalAfterUnicode15).
+//     Unicode 15 has no such letters, so Ruby leaves them as they are, where
+//     x/text folds them to their small letters. They are left out of the
+//     fold here.
+//   - The Cherokee capitals, which Unicode folds to themselves and x/text
+//     folds to the small letters. Mapping the small letters back to the
+//     capitals, as Unicode folds them, puts that right.
+//
+// x/text folds each code point on its own, so folding the text between the
+// left-out capitals gives what folding the whole name would.
 func ciWorkflowFold(s string) string {
+	var b strings.Builder
+	for {
+		i := strings.IndexFunc(s, isCapitalAfterUnicode15)
+		if i < 0 {
+			b.WriteString(cases.Fold().String(s))
+			break
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		b.WriteString(cases.Fold().String(s[:i]))
+		b.WriteString(s[i : i+size])
+		s = s[i+size:]
+	}
 	return strings.Map(func(r rune) rune {
 		switch {
 		case r >= 0xab70 && r <= 0xabbf:
@@ -180,7 +202,18 @@ func ciWorkflowFold(s string) string {
 			return r - 0x13f8 + 0x13f0
 		}
 		return r
-	}, cases.Fold().String(s))
+	}, b.String())
+}
+
+// isCapitalAfterUnicode15 reports whether r is one of the 55 capitals that
+// Unicode 16 and 17 added with a case folding: x/text's Unicode 17.0.0
+// tables fold them, and Ruby's Unicode 15.0.0 does not.
+func isCapitalAfterUnicode15(r rune) bool {
+	switch r {
+	case 0x1c89, 0xa7cb, 0xa7cc, 0xa7ce, 0xa7d2, 0xa7d4, 0xa7da, 0xa7dc:
+		return true
+	}
+	return (r >= 0x10d50 && r <= 0x10d65) || (r >= 0x16ea0 && r <= 0x16eb8)
 }
 
 // ciWorkflowsList is the attribute's value for what Flightdeck reported: the

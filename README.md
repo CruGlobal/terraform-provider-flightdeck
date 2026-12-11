@@ -75,7 +75,7 @@ release includes.
 - A Flightdeck deployment whose `/api/v1` includes the project
   configuration endpoints, and a personal access token for the
   workspace you want to manage
-- [Go](https://golang.org/doc/install) >= 1.26 (only for building from
+- [Go](https://golang.org/doc/install) >= 1.27 (only for building from
   source; the exact version is pinned in [`.tool-versions`](./.tool-versions))
 
 ## Using the provider

@@ -636,7 +636,7 @@ func TestCheckCIWorkflows(t *testing.T) {
 // implementation of the API. The fake's rules are written separately from the
 // plan's, but it folds names with the same x/text tables, so this test cannot
 // see the plan fold differently from Flightdeck's Ruby: TestCIWorkflowFold
-// and TestCIWorkflowFold_unicodeVersionIsFlightdecks guard that.
+// and TestCIWorkflowFold_unicodeVersionWasChecked guard that.
 func TestCheckCIWorkflows_agreesWithFlightdeck(t *testing.T) {
 	ctx := context.Background()
 	fake := flightdecktest.New(t)
@@ -651,7 +651,7 @@ func TestCheckCIWorkflows_agreesWithFlightdeck(t *testing.T) {
 		t.Fatal(err)
 	}
 	names := []string{
-		"CI", "ci", " CI", "CI ", "\tCI\n", "Deploy", "Straße", "STRASSE", "strasse", "\u13a0", "\uab70", "K", "k",
+		"CI", "ci", " CI", "CI ", "\tCI\n", "Deploy", "Straße", "STRASSE", "strasse", "\u13a0", "\uab70", "K", "k", "\u0264", "\ua7cb",
 		"\u01c5", "\u01c6", "\u01c4", "\ufb03", "ffi", "\u0130", "i\u0307", "é", "e\u0301", "", " ", "\u00a0", "\u3000", "\u00a0CI",
 		"CI\u00a0", "C\tI", "CI\x00", "\x00CI", "C\x00I", "\x00", "CI\u0085", "\u0085", "C\u2028I", "C\u2029I",
 		"C\u007fI", "C\u009fI", "C\u00a0I", strings.Repeat("x", 100), strings.Repeat("x", 101), " " + strings.Repeat("x", 100),
@@ -710,21 +710,27 @@ func TestCheckCIWorkflows_agreesWithFlightdeck(t *testing.T) {
 
 // The plan has to fold names exactly as Flightdeck's String#downcase(:fold)
 // does, or it could pass a list Flightdeck stores differently, and the apply
-// would fail with "Provider produced inconsistent result". Flightdeck's Ruby
-// (3.4) folds by Unicode 15.0.0. x/text picks its case tables by the Go
-// version that builds the provider: Unicode 15.0.0 before go1.27, 17.0.0 from
-// go1.27, where 55 code points fold differently. This guards the Go side
-// only: Flightdeck's version is a constant here, so a newer Ruby in
-// Flightdeck cannot fail it. TestGithubIntegration_ciWorkflowsRoundTrip, run
-// live, watches that side. When this fails, compare ciWorkflowFold with
-// Ruby's downcase(:fold) for every code point again, fix any difference, and
-// update the version here.
-func TestCIWorkflowFold_unicodeVersionIsFlightdecks(t *testing.T) {
-	const flightdeckRubyUnicodeVersion = "15.0.0"
-	if cases.UnicodeVersion != flightdeckRubyUnicodeVersion {
-		t.Fatalf("x/text's case tables are Unicode %s, but Flightdeck folds workflow names by Unicode %s: "+
-			"check ciWorkflowFold against Ruby's downcase(:fold) for every code point before changing this",
-			cases.UnicodeVersion, flightdeckRubyUnicodeVersion)
+// would fail with "Provider produced inconsistent result", or refuse a list
+// Flightdeck stores as written. Flightdeck's Ruby (3.4) folds by Unicode
+// 15.0.0. x/text picks its case tables by the Go version that builds the
+// provider: Unicode 15.0.0 before go1.27, 17.0.0 from go1.27, where 55 code
+// points fold differently. ciWorkflowFold leaves those 55 out of the fold, and
+// was compared with Ruby's downcase(:fold) for every code point against
+// x/text's 17.0.0 tables. This guards the Go side only: Flightdeck's version
+// is a constant here, so a newer Ruby in Flightdeck cannot fail it.
+// TestGithubIntegration_ciWorkflowsRoundTrip, run live, watches that side.
+// When this fails, compare ciWorkflowFold with Ruby's downcase(:fold) for
+// every code point again, fix any difference, and update the version here.
+func TestCIWorkflowFold_unicodeVersionWasChecked(t *testing.T) {
+	const (
+		checkedXTextUnicodeVersion   = "17.0.0"
+		flightdeckRubyUnicodeVersion = "15.0.0"
+	)
+	if cases.UnicodeVersion != checkedXTextUnicodeVersion {
+		t.Fatalf("x/text's case tables are Unicode %s, but ciWorkflowFold was checked against Unicode %s, "+
+			"to fold workflow names as Flightdeck does by Unicode %s: check ciWorkflowFold against Ruby's "+
+			"downcase(:fold) for every code point before changing this",
+			cases.UnicodeVersion, checkedXTextUnicodeVersion, flightdeckRubyUnicodeVersion)
 	}
 }
 
@@ -738,6 +744,12 @@ func TestCIWorkflowFold(t *testing.T) {
 		{"\u0130stanbul", "i\u0307stanbul"},
 		{"\u212a", "k"},
 		{"\u13a0\uab70\u13f8\u13f0", "\u13a0\u13a0\u13f0\u13f0"},
+		// Capitals added in Unicode 16 and 17 have no folding in Ruby's
+		// Unicode 15, and the text around them still folds.
+		{"\ua7cb\u0264", "\ua7cb\u0264"},
+		{"CI\ua7dcX\u1c89Y", "ci\ua7dcx\u1c89y"},
+		{"\U00010d50\U00010d65\U00016ea0\U00016eb8", "\U00010d50\U00010d65\U00016ea0\U00016eb8"},
+		{"\ua7c9\ua7cd\ua7d0", "\ua7ca\ua7cd\ua7d1"},
 	} {
 		if got := ciWorkflowFold(tc.in); got != tc.want {
 			t.Errorf("ciWorkflowFold(%q) = %q, want %q", tc.in, got, tc.want)

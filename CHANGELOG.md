@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.0](https://github.com/CruGlobal/terraform-provider-flightdeck/compare/v0.18.0...v0.19.0) (2026-12-11)
+
+
+### Added
+
+* manage agent_work.send_incidents on flightdeck_project ([#82](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/82)) ([6a8b2ee](https://github.com/CruGlobal/terraform-provider-flightdeck/commit/6a8b2ee6680eefeb126293f212e44cfb6340f1e5))
+
+
+### Fixed
+
+* **deps:** build with Go 1.27.5 and golangci-lint 2.16 ([#84](https://github.com/CruGlobal/terraform-provider-flightdeck/issues/84)) ([42b1f71](https://github.com/CruGlobal/terraform-provider-flightdeck/commit/42b1f71458d1dc89172435fa02039e2af0ebc748))
+
 ## [0.18.0](https://github.com/CruGlobal/terraform-provider-flightdeck/compare/v0.17.0...v0.18.0) (2026-12-09)
 
 

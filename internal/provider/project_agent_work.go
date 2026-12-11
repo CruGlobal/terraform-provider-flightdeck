@@ -53,14 +53,15 @@ import (
 //     with the project and the day, like self-healing's rollback_blockers. It
 //     is reported as warnings on refresh and apply while agent work is on,
 //     never stored.
-//   - `models`, `auto_merge`, `send_ci_failures`, `send_errors` and
-//     `wait_for_checks` are newer than the rest (agentWorkNewerSettings). A
-//     Flightdeck older than one has no such key on a read and refuses any
-//     write naming it, so it reads as null there and, like every setting, is
-//     sent only when configured. A write that names it to such a Flightdeck
-//     is refused, and the provider says to upgrade (agentWorkSettingRefused).
-//     The read's `send_errors_since` is read-only and not in the block, so it
-//     is never sent.
+//   - `models`, `auto_merge`, `send_ci_failures`, `send_errors`,
+//     `send_incidents` and `wait_for_checks` are newer than the rest
+//     (agentWorkNewerSettings). A Flightdeck older than one has no such key
+//     on a read and refuses any write naming it, so it reads as null there
+//     and, like every setting, is sent only when configured. A write that
+//     names it to such a Flightdeck is refused, and the provider says to
+//     upgrade (agentWorkSettingRefused). The read's `send_errors_since` and
+//     `send_incidents_since` are read-only and not in the block, so they are
+//     never sent.
 //   - `models` is the one setting that is a map. Like `kinds`, a write
 //     REPLACES it: a kind left out goes back to AutoPilot's default, and `{}`
 //     clears them all. The plan checks its keys, the kinds of work, but never
@@ -80,6 +81,7 @@ type agentWorkModel struct {
 	AutoMerge           types.Bool   `tfsdk:"auto_merge"`
 	SendCIFailures      types.Bool   `tfsdk:"send_ci_failures"`
 	SendErrors          types.Bool   `tfsdk:"send_errors"`
+	SendIncidents       types.Bool   `tfsdk:"send_incidents"`
 	WaitForChecks       types.Bool   `tfsdk:"wait_for_checks"`
 	LabelID             types.Int64  `tfsdk:"label_id"`
 	LabelChosenAt       types.String `tfsdk:"label_chosen_at"`
@@ -106,6 +108,7 @@ var agentWorkAttrTypes = map[string]attr.Type{
 	"auto_merge":               types.BoolType,
 	"send_ci_failures":         types.BoolType,
 	"send_errors":              types.BoolType,
+	"send_incidents":           types.BoolType,
 	"wait_for_checks":          types.BoolType,
 	"label_id":                 types.Int64Type,
 	"label_chosen_at":          types.StringType,
@@ -172,8 +175,8 @@ func agentWorkSchema() schema.Attribute {
 	return schema.SingleNestedAttribute{
 		MarkdownDescription: "Agent work settings, managed through the project's `agent-work` API resource: whether " +
 			"AutoPilot, the AI agents Flightdeck sends work to, may take this project's work items, which labels mark an " +
-			"item for them, which AI model each kind of work runs on, whether items filed for failed CI runs or logged errors go to " +
-			"them without a label, the service account they " +
+			"item for them, which AI model each kind of work runs on, whether items filed for failed CI runs, logged errors or " +
+			"incidents go to them without a label, the service account they " +
 			"work as, whether they wait for CI on their pull requests, and how much they may spend and run. An agent works on a " +
 			"copy of the project's GitHub repository and opens a pull request, which a person reviews and merges unless " +
 			"`auto_merge` is on. Reading and " +
@@ -200,8 +203,9 @@ func agentWorkSchema() schema.Attribute {
 				MarkdownDescription: "Whether AutoPilot agents may take this project's work items. Off by default. Once it " +
 					"is on and nothing in `blockers` stands in the way, agents take each work item a person marks with " +
 					"the agent label (and, while `send_ci_failures` is on, each item Flightdeck files for a failed CI " +
-					"run, and while `send_errors` is on, each item an error alert rule files) and open pull requests " +
-					"for it, and, while `research` is one of the kinds, research " +
+					"run, while `send_errors` is on, each item an error alert rule files, and while `send_incidents` is " +
+					"on, each item self-healing files for an incident) and open pull requests for it, and, while " +
+					"`research` is one of the kinds, research " +
 					"each item marked with the research label and post a report on it. A plan that turns it on warns. " +
 					"Flightdeck posts the change to the project's Slack updates. When unset, the project's current " +
 					"value is kept; set it explicitly, even to `false`, for Terraform to own it.",
@@ -242,6 +246,12 @@ func agentWorkSchema() schema.Attribute {
 			},
 			"send_errors": schema.BoolAttribute{
 				MarkdownDescription: sendErrorsDescription,
+				Optional:            true,
+				Computed:            true,
+				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			},
+			"send_incidents": schema.BoolAttribute{
+				MarkdownDescription: sendIncidentsDescription,
 				Optional:            true,
 				Computed:            true,
 				PlanModifiers:       []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
@@ -348,6 +358,7 @@ func agentWorkDataSourceSchema() datasourceschema.Attribute {
 			"auto_merge":               datasourceschema.BoolAttribute{MarkdownDescription: autoMergeDataSourceDescription, Computed: true},
 			"send_ci_failures":         datasourceschema.BoolAttribute{MarkdownDescription: sendCIFailuresDataSourceDescription, Computed: true},
 			"send_errors":              datasourceschema.BoolAttribute{MarkdownDescription: sendErrorsDataSourceDescription, Computed: true},
+			"send_incidents":           datasourceschema.BoolAttribute{MarkdownDescription: sendIncidentsDataSourceDescription, Computed: true},
 			"wait_for_checks":          datasourceschema.BoolAttribute{MarkdownDescription: waitForChecksDataSourceDescription, Computed: true},
 			"label_id":                 datasourceschema.Int64Attribute{MarkdownDescription: "Id of the label that marks an item for an agent, if one is chosen.", Computed: true},
 			"label_chosen_at":          datasourceschema.StringAttribute{MarkdownDescription: "When `label_id` was last set to a label (RFC 3339).", Computed: true},
@@ -522,7 +533,8 @@ func sameAgentWorkSettings(a, b agentWorkModel) bool {
 	}
 	same := func(x, y attr.Value) bool { return !x.IsUnknown() && !y.IsUnknown() && x.Equal(y) }
 	return same(a.Enabled, b.Enabled) && same(a.Kinds, b.Kinds) && same(a.Models, b.Models) && same(a.AutoMerge, b.AutoMerge) &&
-		same(a.SendCIFailures, b.SendCIFailures) && same(a.SendErrors, b.SendErrors) && same(a.WaitForChecks, b.WaitForChecks) &&
+		same(a.SendCIFailures, b.SendCIFailures) && same(a.SendErrors, b.SendErrors) && same(a.SendIncidents, b.SendIncidents) &&
+		same(a.WaitForChecks, b.WaitForChecks) &&
 		same(a.LabelID, b.LabelID) &&
 		same(a.AcceptMachineLabels, b.AcceptMachineLabels) && same(a.ResearchLabelID, b.ResearchLabelID) &&
 		same(a.AgentAccountID, b.AgentAccountID) &&
@@ -536,12 +548,13 @@ func known(v attr.Value) bool { return !v.IsNull() && !v.IsUnknown() }
 
 // agentWorkActs is what the plan-time warning says agents will do.
 const agentWorkActs = "AutoPilot agents may then take each of this project's work items that a person marks with the " +
-	"agent label (and, while send_ci_failures is on, each item Flightdeck files for a failed CI run, and while " +
-	"send_errors is on, each item an error alert rule files), work on a copy of its GitHub repository as the agent " +
-	"account, and open pull requests, which people " +
-	"review and merge unless auto_merge is on. If research is one of the kinds, an item a person marks with the research label is researched " +
-	"instead, and the agent posts its report on the item as a comment. All of this stays within the daily budget " +
-	"and the per-task limits."
+	"agent label (and, while send_ci_failures is on, each item Flightdeck files for a failed CI run, while " +
+	"send_errors is on, each item an error alert rule files, and while send_incidents is on, each item self-healing " +
+	"files for an incident), work on a copy of its GitHub repository as the agent account, and open pull requests, " +
+	"which people review and merge unless auto_merge is on. If research is one of the kinds, an item a person marks " +
+	"with the research label is researched instead, and the agent posts its report on the item as a comment. All of " +
+	"this stays within the per-task limits, and within the daily budget too, except that the budget doesn't hold " +
+	"back an incident's item."
 
 // warnAgentWorkEnabled is the plan-time warning for an apply that turns agent
 // work on: one that moves `enabled` to true, or may (a value not known until
@@ -631,6 +644,7 @@ func agentWorkToObject(ctx context.Context, aw *client.AgentWork, diags *diag.Di
 		"auto_merge":               types.BoolPointerValue(aw.AutoMerge),
 		"send_ci_failures":         types.BoolPointerValue(aw.SendCIFailures),
 		"send_errors":              types.BoolPointerValue(aw.SendErrors),
+		"send_incidents":           types.BoolPointerValue(aw.SendIncidents),
 		"wait_for_checks":          types.BoolPointerValue(aw.WaitForChecks),
 		"label_id":                 types.Int64PointerValue(aw.LabelID),
 		"label_chosen_at":          types.StringPointerValue(aw.LabelChosenAt),
@@ -702,6 +716,7 @@ func agentWorkFields(ctx context.Context, block types.Object, diags *diag.Diagno
 	putBool("auto_merge", m.AutoMerge)
 	putBool("send_ci_failures", m.SendCIFailures)
 	putBool("send_errors", m.SendErrors)
+	putBool("send_incidents", m.SendIncidents)
 	putBool("wait_for_checks", m.WaitForChecks)
 	putInt("label_id", m.LabelID)
 	putBool("accept_machine_labels", m.AcceptMachineLabels)
@@ -870,7 +885,8 @@ const (
 // current version is read first. planned is the planned block, which a
 // create-time refusal hands back so the apply stays consistent with its plan,
 // and whose newer settings (models, auto_merge, send_ci_failures, send_errors,
-// wait_for_checks) the block keeps while they go unsent (keepUnsetAsPlanned).
+// send_incidents, wait_for_checks) the block keeps while they go unsent
+// (keepUnsetAsPlanned).
 // Either way, blockers are reported as warnings while agent work is on;
 // identifier names the project in them.
 func writeAgentWork(ctx context.Context, c *client.Client, projectID int64, identifier string, configBlock, priorBlock, planned types.Object, apply agentWorkApply, diags *diag.Diagnostics) types.Object {
@@ -1248,6 +1264,35 @@ const sendErrorsDescription = "Whether to send each work item one of Flightdeck'
 const sendErrorsDataSourceDescription = "Whether items Flightdeck's error alert rules file go to an agent, as " +
 	"`fix-error`, without a person adding the agent label. Null on a Flightdeck older than the setting."
 
+// sendIncidentsDescription is the resource attribute's documentation.
+const sendIncidentsDescription = "Whether to send the work item self-healing files for an incident to an agent, as " +
+	"an urgent `fix-error`, without waiting for a person to add the agent label. When self-healing can't roll a bad " +
+	"release back, it files a \"needs a person\" item and declares an incident; with this on, that item also goes " +
+	"to an agent on the next run, with no wait first. Off by default, so such an item waits for a person. Only an " +
+	"escalation a code change can fix goes (for example, the release isn't safe to roll back, there is nothing to " +
+	"roll back to, or rolling back didn't stop the errors); one about setup, such as a missing release tag, stays " +
+	"with a person. It applies only while `fix-error` is one of the `kinds`, an agent label is chosen " +
+	"(`label_id`) and the project has a linked GitHub repository, and only to items filed since it was last turned " +
+	"on, within the last 24 hours: turning it on never sends the items already in the backlog. The item must be " +
+	"unassigned, in a Backlog or To Do state and without the research label, and have an error at `error` or " +
+	"`critical` level behind it. An incident's task has its own place in line: it doesn't count against " +
+	"`max_in_progress` and the daily budget doesn't hold it back, but `task_max_usd` and `task_max_minutes` still " +
+	"apply and its cost counts toward the day. Flightdeck sends one incident task at a time per project, once per " +
+	"incident, and not while an agent is already working on the same error. Turning it on or off is posted to the " +
+	"project's Slack updates. To ship the agent's fix as a hotfix once it merges, see `hotfix_incident_fixes` in " +
+	"the `self_healing` block. When unset, the project's current value is kept; set it explicitly, even to " +
+	"`false`, for Terraform to own it.\n\n" +
+	"Needs a Flightdeck that supports `send_incidents`. On an older one it reads as null and is never sent while " +
+	"it is unset. Setting it there fails an update with an error that asks you to upgrade Flightdeck. On the apply " +
+	"that creates the project it is a warning instead, so the new project isn't marked tainted, and the next plan " +
+	"shows what is still to apply."
+
+// sendIncidentsDataSourceDescription is the data source attribute's
+// documentation.
+const sendIncidentsDataSourceDescription = "Whether the work items self-healing files for incidents go to an " +
+	"agent, as an urgent `fix-error`, without a person adding the agent label. Null on a Flightdeck older than " +
+	"the setting."
+
 // waitForChecksDescription is the resource attribute's documentation.
 const waitForChecksDescription = "Whether an agent waits for its pull request's CI checks, and fixes a failure " +
 	"itself, before it finishes. **On by default**, unlike the other switches here. Set it to `false` for a " +
@@ -1306,16 +1351,20 @@ var (
 		key: "send_errors", added: "sending errors to agents",
 		unknownNote: agentWorkSendErrorsUnknownNote, reported: (*client.AgentWork).ReportsSendErrors,
 	}
+	agentWorkSendIncidents = agentWorkNewerSetting{
+		key: "send_incidents", added: "sending incidents to agents",
+		unknownNote: agentWorkSendIncidentsUnknownNote, reported: (*client.AgentWork).ReportsSendIncidents,
+	}
 	agentWorkWaitForChecks = agentWorkNewerSetting{
 		key: "wait_for_checks", added: "the choice of whether agents wait for CI",
 		unknownNote: agentWorkWaitForChecksUnknownNote, reported: (*client.AgentWork).ReportsWaitForChecks,
 	}
 	// agentWorkNewerSettings are the newer settings, in the API's order. That
-	// is not the order Flightdeck added them in: models came last, but the API
-	// lists it next to kinds, and send_errors came before it, but the API
-	// lists that next to send_ci_failures.
+	// is not the order Flightdeck added them in: models came after send_errors,
+	// but the API lists it next to kinds; send_errors and send_incidents came
+	// after wait_for_checks, but the API lists them next to send_ci_failures.
 	agentWorkNewerSettings = []agentWorkNewerSetting{agentWorkModels, agentWorkAutoMerge, agentWorkSendCIFailures,
-		agentWorkSendErrors, agentWorkWaitForChecks}
+		agentWorkSendErrors, agentWorkSendIncidents, agentWorkWaitForChecks}
 )
 
 // agentWorkModelsUnknownNote is models' unknownNote.
@@ -1337,6 +1386,11 @@ const agentWorkSendCIFailuresUnknownNote = "If the API calls send_ci_failures an
 const agentWorkSendErrorsUnknownNote = "If the API calls send_errors an unknown key, this Flightdeck is older " +
 	"than the release that added sending errors to agents: upgrade Flightdeck first, or leave `send_errors` out " +
 	"of the agent_work block."
+
+// agentWorkSendIncidentsUnknownNote is send_incidents' unknownNote.
+const agentWorkSendIncidentsUnknownNote = "If the API calls send_incidents an unknown key, this Flightdeck is " +
+	"older than the release that added sending incidents to agents: upgrade Flightdeck first, or leave " +
+	"`send_incidents` out of the agent_work block."
 
 // agentWorkWaitForChecksUnknownNote is wait_for_checks' unknownNote.
 const agentWorkWaitForChecksUnknownNote = "If the API calls wait_for_checks an unknown key, this Flightdeck is " +

@@ -133,6 +133,7 @@ func TestProjectAgentWork_unconfiguredReadsTheDefaults(t *testing.T) {
 					resource.TestCheckResourceAttr(projectRes, "agent_work.auto_merge", "false"),
 					resource.TestCheckResourceAttr(projectRes, "agent_work.send_ci_failures", "false"),
 					resource.TestCheckResourceAttr(projectRes, "agent_work.send_errors", "false"),
+					resource.TestCheckResourceAttr(projectRes, "agent_work.send_incidents", "false"),
 					// The one switch that is on by default.
 					resource.TestCheckResourceAttr(projectRes, "agent_work.wait_for_checks", "true"),
 					resource.TestCheckResourceAttr(projectRes, "agent_work.base_ref", "main"),
@@ -1370,6 +1371,13 @@ func TestAgentWorkRefusedAt(t *testing.T) {
 			refusal(client.CodeInvalidAttribute, "unknown key: send_errors (settable: enabled, kinds, auto_merge, "+
 				"send_ci_failures, wait_for_checks, label_id, accept_machine_labels, research_label_id, agent_account_id, "+
 				"base_ref, max_in_progress, daily_budget_usd, task_max_usd, task_max_minutes, queue_minutes, runbook)"), block, false},
+		// And for send_incidents, refused by a Flightdeck that has models but
+		// not send_incidents.
+		{"send_incidents refused by an older Flightdeck", client.Fields{"research_label_id": int64(9), "send_incidents": true},
+			refusal(client.CodeInvalidAttribute, "unknown key: send_incidents (settable: enabled, kinds, models, auto_merge, "+
+				"send_ci_failures, send_errors, wait_for_checks, label_id, accept_machine_labels, research_label_id, "+
+				"agent_account_id, base_ref, max_in_progress, daily_budget_usd, task_max_usd, task_max_minutes, "+
+				"queue_minutes, runbook)"), block, false},
 		{"another setting refused", client.Fields{"research_label_id": int64(9), "task_max_usd": 20.0},
 			refusal(client.CodeValidationFailed, "Most a task may cost can't be more than the daily budget"), block, false},
 		{"the agent label refused", client.Fields{"label_id": int64(9)},
@@ -1428,7 +1436,7 @@ func TestAgentWorkFields_writePathMatchesSettingKeys(t *testing.T) {
 	models, _ := types.MapValueFrom(ctx, types.StringType, map[string]string{"research": "opus-5-5"})
 	fields := mustAgentWorkFields(t, agentWorkModel{
 		Enabled: types.BoolValue(true), Kinds: kinds, Models: models, AutoMerge: types.BoolValue(false), SendCIFailures: types.BoolValue(false),
-		SendErrors: types.BoolValue(false), WaitForChecks: types.BoolValue(true), LabelID: types.Int64Value(7), LabelChosenAt: types.StringValue("2026-10-01T00:00:00Z"), AcceptMachineLabels: types.BoolValue(false),
+		SendErrors: types.BoolValue(false), SendIncidents: types.BoolValue(false), WaitForChecks: types.BoolValue(true), LabelID: types.Int64Value(7), LabelChosenAt: types.StringValue("2026-10-01T00:00:00Z"), AcceptMachineLabels: types.BoolValue(false),
 		ResearchLabelID: types.Int64Value(9), ResearchLabelChosenAt: types.StringValue("2026-10-02T00:00:00Z"),
 		AgentAccountID: types.Int64Value(8), BaseRef: types.StringValue("main"), MaxInProgress: types.Int64Value(1),
 		DailyBudgetUSD: types.Float64Value(10), TaskMaxUSD: types.Float64Value(5), TaskMaxMinutes: types.Int64Value(30),
@@ -1445,7 +1453,7 @@ func TestAgentWorkFields_writePathMatchesSettingKeys(t *testing.T) {
 		t.Fatalf("the write path and AgentWorkSettingKeys have drifted:\n  sends: %v\n   list: %v", got, want)
 	}
 	// Read-only keys are a 422 on the API, so they must never be sent.
-	for _, k := range []string{"label_chosen_at", "research_label_chosen_at", "send_errors_since", "lock_version", "blockers", "project_id", "updated_at"} {
+	for _, k := range []string{"label_chosen_at", "research_label_chosen_at", "send_errors_since", "send_incidents_since", "lock_version", "blockers", "project_id", "updated_at"} {
 		if _, sent := fields[k]; sent {
 			t.Errorf("agentWorkFields sent the read-only %q", k)
 		}
@@ -1605,6 +1613,36 @@ func TestAgentWorkFields_sendsOnlyConfiguredSettings(t *testing.T) {
 			model: agentWorkModel{AutoMerge: types.BoolValue(true), SendCIFailures: types.BoolValue(true), SendErrors: types.BoolValue(true),
 				WaitForChecks: types.BoolValue(false)},
 			want: map[string]any{"auto_merge": true, "send_ci_failures": true, "send_errors": true, "wait_for_checks": false},
+		},
+		{
+			name:  "send_incidents true is a value, and sent",
+			model: agentWorkModel{SendIncidents: types.BoolValue(true)},
+			want:  map[string]any{"send_incidents": true},
+		},
+		{
+			name:  "send_incidents false is sent too",
+			model: agentWorkModel{SendIncidents: types.BoolValue(false), MaxInProgress: types.Int64Value(2)},
+			want:  map[string]any{"send_incidents": false, "max_in_progress": int64(2)},
+		},
+		{
+			// Like the other newer settings: an older Flightdeck refuses the key
+			// whatever its value, so an unset send_incidents is never sent, not
+			// even as null.
+			name:  "an unset send_incidents is left out",
+			model: agentWorkModel{SendIncidents: types.BoolNull(), Enabled: types.BoolValue(false)},
+			want:  map[string]any{"enabled": false},
+		},
+		{
+			name:  "a send_incidents not known until apply is left out",
+			model: agentWorkModel{SendIncidents: types.BoolUnknown(), Enabled: types.BoolValue(false)},
+			want:  map[string]any{"enabled": false},
+		},
+		{
+			name: "all five newer switches are sent together",
+			model: agentWorkModel{AutoMerge: types.BoolValue(true), SendCIFailures: types.BoolValue(true), SendErrors: types.BoolValue(true),
+				SendIncidents: types.BoolValue(true), WaitForChecks: types.BoolValue(false)},
+			want: map[string]any{"auto_merge": true, "send_ci_failures": true, "send_errors": true, "send_incidents": true,
+				"wait_for_checks": false},
 		},
 		{
 			name:  "models are sent as an object of kind to model",
@@ -1795,7 +1833,7 @@ func TestPlanAgentWorkComputed(t *testing.T) {
 	ctx := context.Background()
 	prior := &agentWorkModel{Enabled: types.BoolValue(false), AutoMerge: types.BoolValue(false), SendCIFailures: types.BoolValue(false),
 		Models:     types.MapValueMust(types.StringType, map[string]attr.Value{"research": types.StringValue("opus-5-5")}),
-		SendErrors: types.BoolValue(false), WaitForChecks: types.BoolValue(true), LabelID: types.Int64Value(7), MaxInProgress: types.Int64Value(1),
+		SendErrors: types.BoolValue(false), SendIncidents: types.BoolValue(false), WaitForChecks: types.BoolValue(true), LabelID: types.Int64Value(7), MaxInProgress: types.Int64Value(1),
 		DailyBudgetUSD: types.Float64Value(12.34), LabelChosenAt: types.StringValue("2026-10-01T00:00:00Z"),
 		ResearchLabelID: types.Int64Value(9), ResearchLabelChosenAt: types.StringValue("2026-10-02T00:00:00Z"), LockVersion: types.Int64Value(3)}
 	cases := []struct {
@@ -1813,6 +1851,8 @@ func TestPlanAgentWorkComputed(t *testing.T) {
 		{name: "wait_for_checks is not known yet", plan: with(*prior, func(m *agentWorkModel) { m.WaitForChecks = types.BoolUnknown() }), wantLabel: true, wantResearch: true},
 		{name: "send_errors changes", plan: with(*prior, func(m *agentWorkModel) { m.SendErrors = types.BoolValue(true) }), wantLabel: true, wantResearch: true},
 		{name: "send_errors is not known yet", plan: with(*prior, func(m *agentWorkModel) { m.SendErrors = types.BoolUnknown() }), wantLabel: true, wantResearch: true},
+		{name: "send_incidents changes", plan: with(*prior, func(m *agentWorkModel) { m.SendIncidents = types.BoolValue(true) }), wantLabel: true, wantResearch: true},
+		{name: "send_incidents is not known yet", plan: with(*prior, func(m *agentWorkModel) { m.SendIncidents = types.BoolUnknown() }), wantLabel: true, wantResearch: true},
 		{name: "a model changes", plan: with(*prior, func(m *agentWorkModel) {
 			m.Models = types.MapValueMust(types.StringType, map[string]attr.Value{"research": types.StringValue("sonnet-5-5")})
 		}), wantLabel: true, wantResearch: true},

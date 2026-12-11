@@ -263,7 +263,7 @@ func TestContractExcusesOnlyTheNamedGaps(t *testing.T) {
 		s.mu.Lock()
 		gaps := s.olderReleaseGaps()
 		s.mu.Unlock()
-		if got := strings.Join(gaps["AgentWork"], ","); got != "models,send_incidents,send_incidents_since" {
+		if got := strings.Join(gaps["AgentWork"], ","); got != "send_incidents,send_incidents_since,models" {
 			t.Errorf("SetAgentWorkModelsSupported(false) opened the AgentWork gap %q", got)
 		}
 		if got := strings.Join(gaps["ProjectFields"], ","); got != "terraform_managed" {

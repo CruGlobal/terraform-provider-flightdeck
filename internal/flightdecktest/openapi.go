@@ -549,8 +549,11 @@ func (s *Server) olderReleaseGaps() map[string][]string {
 	}
 
 	aw := s.agentWorkStore()
+	if !aw.knowsSendIncidents() {
+		add("AgentWork", "send_incidents", "send_incidents_since")
+	}
 	if !aw.knowsModels() {
-		add("AgentWork", "models", "send_incidents", "send_incidents_since")
+		add("AgentWork", "models")
 	}
 	if !aw.knowsSendErrors() {
 		add("AgentWork", "send_errors", "send_errors_since")

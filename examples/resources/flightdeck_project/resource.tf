@@ -167,6 +167,11 @@ resource "flightdeck_project" "billing" {
     # needs "fix-error" in kinds, and only items filed after it is turned on
     # count.
     send_errors = true
+    # Send the work item self-healing files for an incident to an agent as an
+    # urgent fix-error, without waiting for a person to add the agent label.
+    # It needs "fix-error" in kinds, and only items filed after it is turned
+    # on count.
+    send_incidents = true
     # Don't have agents wait for CI (on by default): for a repository whose
     # CI takes longer than an agent should wait. The agent finishes once it
     # has pushed, and Flightdeck re-runs or follows up on a failed run itself

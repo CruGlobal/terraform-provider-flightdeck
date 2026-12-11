@@ -160,12 +160,37 @@ func ciWorkflowControl(r rune) bool {
 }
 
 // rubyCaseFold is Ruby's String#downcase(:fold), full Unicode case folding,
-// so "Straße" and "STRASSE" fold alike. x/text's folding agrees with Ruby's
-// for every code point but the Cherokee capitals, which Unicode folds to
-// themselves and x/text folds to the small letters; folding the small letters
-// back to the capitals (as Unicode folds them) puts that right.
+// so "Straße" and "STRASSE" fold alike. Flightdeck's Ruby (3.4) folds by
+// Unicode 15.0.0, and x/text, built with go1.27 or later, by Unicode 17.0.0.
+// They agree for every code point but the capitals added in Unicode 16 and 17
+// (rubyHasNoFold), which Ruby leaves as they are, so they are kept out of the
+// fold, and the Cherokee capitals, which Unicode folds to themselves and
+// x/text folds to the small letters; folding the small letters back to the
+// capitals (as Unicode folds them) puts that right. x/text folds each code
+// point on its own, so folding one at a time changes nothing else.
 func rubyCaseFold(s string) string {
-	return strings.Map(cherokeeCapital, cases.Fold().String(s))
+	var b strings.Builder
+	for _, r := range s {
+		if rubyHasNoFold(r) {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteString(cases.Fold().String(string(r)))
+	}
+	return strings.Map(cherokeeCapital, b.String())
+}
+
+// rubyHasNoFold reports whether r is one of the 55 capitals that Unicode 16
+// and 17 added with a case folding, which Ruby's Unicode 15.0.0 tables do not
+// have.
+func rubyHasNoFold(r rune) bool {
+	switch {
+	case r == 0x1c89, r == 0xa7cb, r == 0xa7cc, r == 0xa7ce, r == 0xa7d2, r == 0xa7d4, r == 0xa7da, r == 0xa7dc:
+		return true
+	case r >= 0x10d50 && r <= 0x10d65, r >= 0x16ea0 && r <= 0x16eb8:
+		return true
+	}
+	return false
 }
 
 // cherokeeCapital maps a Cherokee small letter to its capital, the form
